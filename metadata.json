@@ -1,0 +1,6 @@
+{
+  "name": "Jungle Legends: The Lost Worlds",
+  "description": "A vibrant 2D cartoon adventure platformer spanning 7 worlds, 70 levels, 6 unique heroes, 22 monster species, and 7 epic boss battles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

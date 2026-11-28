@@ -1,0 +1,68 @@
+import { ShopItemDefinition } from '../types';
+
+export const SHOP_ITEMS: ShopItemDefinition[] = [
+  {
+    id: 'heart_plus_1',
+    name: 'Vitality Amulet I',
+    description: 'Permanently increases maximum Hearts by +1 for all heroes.',
+    cost: 90,
+    category: 'upgrade',
+    color: '#ef4444',
+  },
+  {
+    id: 'heart_plus_2',
+    name: 'Vitality Amulet II',
+    description: 'Permanently adds a second bonus Heart (+1 Max Heart) in battle.',
+    cost: 220,
+    category: 'upgrade',
+    color: '#dc2626',
+  },
+  {
+    id: 'charm_magnet',
+    name: 'Starter Magnet Charm',
+    description: 'Begin every level with an active Gem Magnet power-up.',
+    cost: 160,
+    category: 'charm',
+    color: '#f59e0b',
+  },
+  {
+    id: 'charm_shield',
+    name: 'Starter Shield Charm',
+    description: 'Begin every level protected by a glowing Magic Shield.',
+    cost: 240,
+    category: 'charm',
+    color: '#a855f7',
+  },
+  {
+    id: 'charm_speed',
+    name: 'Windrunner Charm',
+    description: 'Begin every level with a burst of Speed Boost.',
+    cost: 180,
+    category: 'charm',
+    color: '#f97316',
+  },
+  {
+    id: 'aura_emerald',
+    name: 'Emerald Firefly Trail',
+    description: 'Equip a luminous emerald sparkle trail behind your hero.',
+    cost: 110,
+    category: 'aura',
+    color: '#22c55e',
+  },
+  {
+    id: 'aura_solar',
+    name: 'Solar Gold Trail',
+    description: 'Equip radiant golden starlight footprints as you sprint and leap.',
+    cost: 190,
+    category: 'aura',
+    color: '#eab308',
+  },
+  {
+    id: 'aura_prism',
+    name: 'Crystal Prism Trail',
+    description: 'Equip shimmering violet-cyan crystal dust behind every jump.',
+    cost: 280,
+    category: 'aura',
+    color: '#38bdf8',
+  },
+];
