@@ -35,8 +35,6 @@ export class GameScene extends Phaser.Scene {
   private hudEmitTimer = 0;
   private lastHud: HudSnapshot | null = null;
   private finished = false;
-  private bannerText: string | null = null;
-  private bannerTimer = 0;
   private escKey!: Phaser.Input.Keyboard.Key;
 
   constructor() {
@@ -49,8 +47,6 @@ export class GameScene extends Phaser.Scene {
     this.hudEmitTimer = 0;
     this.lastHud = null;
     this.finished = false;
-    this.bannerText = `${this.level.worldId}-${this.level.levelNum}: ${this.level.name}`;
-    this.bannerTimer = 2.6;
     this.boss = null;
   }
 
@@ -106,8 +102,7 @@ export class GameScene extends Phaser.Scene {
       this.powerUps,
       this.cameraSystem,
       this.particles,
-      () => this.handleVictory(),
-      (txt) => this.showBanner(txt)
+      () => this.handleVictory()
     );
 
     generateWorldThemeAssets(this, this.level.worldId);
@@ -128,9 +123,7 @@ export class GameScene extends Phaser.Scene {
         this.powerUps,
         this.particles,
         this.physicsMgr.solidPlatforms,
-        (txt) => this.showBanner(txt),
         (bossId: BossId, dropX: number, dropY: number) => {
-          this.showBanner(`Boss Defeated! Enter the Portal!`);
           const portalY = Math.max(580, Math.min(dropY - 24, 724));
           this.levelMgr.spawnGoalPortal(dropX, portalY);
           this.levelMgr.gemsCollected += 50;
@@ -148,11 +141,8 @@ export class GameScene extends Phaser.Scene {
       if (res.correct) {
         this.powerUps.activate(res.powerUp);
         const powerDef = POWERUP_MAP[res.powerUp];
-        this.showBanner(`Correct! ${powerDef.name} Activated!`);
         const col = Phaser.Display.Color.HexStringToColor(powerDef.color).color;
         this.particles.burstRadial(this.player.sprite.x, this.player.sprite.y, col, 14, 110, 210, 0.42, 0.68, 0.14, 26);
-      } else {
-        this.showBanner('Keep Exploring! Find the next Question Box!');
       }
       this.emitHudSnapshot();
     });
@@ -171,11 +161,6 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.emitHudSnapshot(true);
-  }
-
-  private showBanner(text: string): void {
-    this.bannerText = text;
-    this.bannerTimer = 2.6;
   }
 
   private handlePlayerDead(): void {
@@ -230,7 +215,6 @@ export class GameScene extends Phaser.Scene {
     const bossActive = Boolean(this.boss && this.boss.active && !this.boss.defeated);
     const bossHp = this.boss?.hp ?? 0;
     const bossPhase = this.boss?.phase ?? 1;
-    const banner = this.bannerTimer > 0 ? this.bannerText : null;
     const gemsRun = this.levelMgr.gemsCollected;
     const crystals = this.levelMgr.crystalsCollected;
     const hp = this.player.hp;
@@ -252,7 +236,6 @@ export class GameScene extends Phaser.Scene {
       prev.bossActive === bossActive &&
       prev.bossHp === bossHp &&
       prev.bossPhase === bossPhase &&
-      prev.bannerText === banner &&
       prev.heroId === save.selectedCharacter
     ) {
       return;
@@ -281,7 +264,6 @@ export class GameScene extends Phaser.Scene {
       bossHp,
       bossMaxHp: this.boss?.maxHp ?? 1,
       bossPhase,
-      bannerText: banner,
     };
     this.lastHud = next;
     GameBridge.emitHud(next);
@@ -297,10 +279,6 @@ export class GameScene extends Phaser.Scene {
     PerformanceMonitor.sampleFrame(delta);
     const dt = Math.min(Math.max(delta, 1) / 1000, 0.033);
     this.elapsedSec += dt;
-
-    if (this.bannerTimer > 0) {
-      this.bannerTimer = Math.max(0, this.bannerTimer - dt);
-    }
 
     this.physicsMgr.update(dt, this.player.sprite);
     this.player.update(dt);

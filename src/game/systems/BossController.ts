@@ -39,7 +39,6 @@ export class BossController {
   private stateTimer = 0;
   private dir = -1;
   private groundShadow: Phaser.GameObjects.Image | null = null;
-  private onBanner: (text: string) => void;
   private onBossDefeated: (bossId: BossId, dropX: number, dropY: number) => void;
 
   constructor(
@@ -54,7 +53,6 @@ export class BossController {
     powerUps: PowerUpManager,
     particles: ParticlePool,
     solidPlatforms: Phaser.Physics.Arcade.StaticGroup,
-    onBanner: (text: string) => void,
     onBossDefeated: (bossId: BossId, dropX: number, dropY: number) => void
   ) {
     this.scene = scene;
@@ -68,7 +66,6 @@ export class BossController {
     this.player = player;
     this.powerUps = powerUps;
     this.particles = particles;
-    this.onBanner = onBanner;
     this.onBossDefeated = onBossDefeated;
 
     const key = `boss_${bossId}`;
@@ -144,7 +141,6 @@ export class BossController {
     if (this.active || this.defeated) return;
     this.active = true;
     AudioManager.playMusic('boss');
-    this.onBanner(`${this.def.name} — ${this.def.title}`);
     this.camera.panTo(this.sprite.x, this.sprite.y - 40, 1350);
   }
 
@@ -164,10 +160,8 @@ export class BossController {
     const ratio = this.hp / this.maxHp;
     if (ratio <= 0.35 && this.phase < 3) {
       this.phase = 3;
-      this.onBanner(`${this.def.name} enters Final Fury!`);
     } else if (ratio <= 0.70 && this.phase < 2) {
       this.phase = 2;
-      this.onBanner(`${this.def.name} Unleashes Phase 2!`);
     }
 
     if (this.hp <= 0) {

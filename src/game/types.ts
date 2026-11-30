@@ -387,7 +387,6 @@ export interface HudSnapshot {
   bossHp: number;
   bossMaxHp: number;
   bossPhase: number;
-  bannerText: string | null;
 }
 
 export interface LevelResultSummary {

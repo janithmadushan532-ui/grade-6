@@ -72,7 +72,6 @@ export class LevelManager {
   private levelCompleted = false;
 
   private onGoalReached: () => void;
-  private onBanner: (text: string) => void;
 
   constructor(
     scene: Phaser.Scene,
@@ -82,8 +81,7 @@ export class LevelManager {
     powerUps: PowerUpManager,
     camera: CameraSystem,
     particles: ParticlePool,
-    onGoalReached: () => void,
-    onBanner: (text: string) => void
+    onGoalReached: () => void
   ) {
     this.scene = scene;
     this.level = level;
@@ -94,7 +92,6 @@ export class LevelManager {
     this.camera = camera;
     this.particles = particles;
     this.onGoalReached = onGoalReached;
-    this.onBanner = onBanner;
 
     this.waterColorNum = Phaser.Display.Color.HexStringToColor(this.palette.waterColor).color;
     this.particleColorNum = Phaser.Display.Color.HexStringToColor(this.palette.particleColor).color;
@@ -995,7 +992,6 @@ export class LevelManager {
       AudioManager.playChest();
       const reward = Number(chest.getData('rewardGems')) || 25;
       this.gemsCollected += reward;
-      this.onBanner(`Treasure Chest! +${reward} Gems`);
       const powerUp = chest.getData('powerUp') as PowerUpType | undefined;
       if (powerUp) {
         this.powerUps.activate(powerUp);
@@ -1022,7 +1018,6 @@ export class LevelManager {
       cp.setTexture('obj_checkpoint_active');
       this.player.setCheckpoint(cp.x, Number(cp.getData('groundY')) || cp.y + 42);
       AudioManager.playCheckpoint();
-      this.onBanner('Checkpoint Reached');
     });
 
     this.scene.physics.add.overlap(this.player.sprite, this.switchesGroup, (_p, swObj) => {
@@ -1034,7 +1029,6 @@ export class LevelManager {
       AudioManager.playSwitch();
       const door = this.doors.get(sw.linkId);
       if (door) {
-        this.onBanner('Secret Vault Opened!');
         this.camera.panTo(door.x, door.y, 900);
         this.scene.tweens.add({
           targets: door,
@@ -1167,13 +1161,11 @@ export class LevelManager {
       this.crystalsCollected++;
       this.gemsCollected += 25;
       AudioManager.playCrystal();
-      this.onBanner(`Crystal Found (${this.crystalsCollected}/${this.totalCrystals})`);
     } else if (item.kind === 'heart') {
       this.player.heal(1);
       AudioManager.playPowerUp();
     } else if (item.kind === 'powerup' && item.powerUp) {
       this.powerUps.activate(item.powerUp);
-      this.onBanner(`${POWERUP_MAP[item.powerUp].name} Activated!`);
     }
 
     this.particles.burstRadial(x, y, 0xfef08a, 7, 85, 145, 0.28, 0.48, 0.12, 22);

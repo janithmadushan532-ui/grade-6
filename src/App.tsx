@@ -55,7 +55,6 @@ export default function App() {
     bossHp: 0,
     bossMaxHp: 1,
     bossPhase: 1,
-    bannerText: null,
   });
 
   const [victoryResult, setVictoryResult] = useState<LevelResultSummary | null>(null);

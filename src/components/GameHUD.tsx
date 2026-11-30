@@ -74,7 +74,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       : 0;
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between safe-pad-hud md:p-4">
+    <div className="pointer-events-none fixed inset-x-0 top-0 z-20 safe-pad-hud md:p-4">
       {/* Top Perimeter Adventure HUD (No backdrop-filter over canvas!) */}
       <div className="flex items-start justify-between gap-3">
         {/* Left: Ornate Portrait Medallion + Ruby Hearts + Gem & Crystal Pouch */}
@@ -202,15 +202,6 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           </button>
         </div>
       </div>
-
-      {/* Transient Event Banner */}
-      {hud.bannerText && (
-        <div className="mx-auto mt-2 px-6 py-2 rounded-2xl bg-gradient-to-b from-[#133120]/95 to-[#091a10]/95 border-2 border-amber-400/70 text-amber-200 font-display font-bold text-sm md:text-base shadow-[0_8px_24px_rgba(0,0,0,0.6)]">
-          {hud.bannerText}
-        </div>
-      )}
-
-      <div />
     </div>
   );
 });
