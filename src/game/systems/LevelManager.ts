@@ -15,6 +15,7 @@ import { PowerUpManager } from './PowerUpManager';
 
 interface CollectibleItem {
   sprite: Phaser.Physics.Arcade.Image;
+  halo?: Phaser.GameObjects.Image;
   kind: 'gem' | 'rare_gem' | 'crystal' | 'heart' | 'powerup';
   powerUp?: PowerUpType;
   baseY: number;
@@ -36,14 +37,16 @@ export class LevelManager {
   private camera: CameraSystem;
   private particles: ParticlePool;
 
-  private grassColorNum: number;
   private waterColorNum: number;
   private particleColorNum: number;
   private ambientLightNum: number;
 
   private collectibles: CollectibleItem[] = [];
+  private collectiblesGroup: Phaser.Physics.Arcade.Group;
+  private chestsGroup: Phaser.Physics.Arcade.StaticGroup;
+  private checkpointsGroup: Phaser.Physics.Arcade.StaticGroup;
+  private switchesGroup: Phaser.Physics.Arcade.StaticGroup;
   private ropes: RopeAnchor[] = [];
-  private switches: SwitchLink[] = [];
   private doors: Map<string, Phaser.Physics.Arcade.Image> = new Map();
   private breakCrates: Phaser.Physics.Arcade.StaticGroup;
   private questionBoxes: Phaser.Physics.Arcade.StaticGroup;
@@ -51,14 +54,13 @@ export class LevelManager {
   private fallingHazards: { sprite: Phaser.Physics.Arcade.Image; originY: number; triggered: boolean; timer: number }[] = [];
   private windZones: Phaser.Geom.Rectangle[] = [];
   private waterRects: Phaser.Geom.Rectangle[] = [];
-  private waterfallDefs: { x: number; y: number; scale: number }[] = [];
-  private waterfallBatchGfx: Phaser.GameObjects.Graphics | null = null;
-  private swayingProps: { obj: Phaser.GameObjects.Image; phase: number; amp: number }[] = [];
-  private grassTufts: { x: number; y: number; phase: number }[] = [];
-  private grassBatchGfx: Phaser.GameObjects.Graphics | null = null;
-  private grassThrottleTick = 0;
+  private waterfalls: { stream: Phaser.GameObjects.TileSprite; foam: Phaser.GameObjects.Image; x: number; scale: number }[] = [];
+  private swayingProps: { obj: Phaser.GameObjects.Image; phase: number; amp: number; isSmallTuft?: boolean }[] = [];
+  private cullableVisuals: { obj: Phaser.GameObjects.Image | Phaser.GameObjects.TileSprite; minX: number; maxX: number }[] = [];
   private tileParallax: { sprite: Phaser.GameObjects.TileSprite; factor: number; driftSpeed?: number; centerY: number }[] = [];
+  private skyImg: Phaser.GameObjects.Image | null = null;
   private sunRays: Phaser.GameObjects.Graphics | null = null;
+  private glowHalos: Phaser.GameObjects.Image[] = [];
   private weatherParticles: { img: Phaser.GameObjects.Image; vx: number; vy: number }[] = [];
   private goalPortal: Phaser.Physics.Arcade.Image | null = null;
   private sandstormTimer = 0;
@@ -94,7 +96,6 @@ export class LevelManager {
     this.onGoalReached = onGoalReached;
     this.onBanner = onBanner;
 
-    this.grassColorNum = Phaser.Display.Color.HexStringToColor(this.palette.groundTop).color;
     this.waterColorNum = Phaser.Display.Color.HexStringToColor(this.palette.waterColor).color;
     this.particleColorNum = Phaser.Display.Color.HexStringToColor(this.palette.particleColor).color;
     this.ambientLightNum = Phaser.Display.Color.HexStringToColor(this.palette.ambientLight).color;
@@ -102,6 +103,10 @@ export class LevelManager {
     this.breakCrates = scene.physics.add.staticGroup();
     this.questionBoxes = scene.physics.add.staticGroup();
     this.hazardsGroup = scene.physics.add.staticGroup();
+    this.collectiblesGroup = scene.physics.add.group({ allowGravity: false, immovable: true });
+    this.chestsGroup = scene.physics.add.staticGroup();
+    this.checkpointsGroup = scene.physics.add.staticGroup();
+    this.switchesGroup = scene.physics.add.staticGroup();
   }
 
   public build(enemyController: EnemyController): void {
@@ -131,6 +136,16 @@ export class LevelManager {
 
   public spawnGoalPortal(x: number, y: number): void {
     if (this.goalPortal) return;
+    if (this.scene.textures.exists('fx_sunbeam_glow')) {
+      const portalGlow = this.scene.add
+        .image(x, y, 'fx_sunbeam_glow')
+        .setTint(this.ambientLightNum)
+        .setScale(1.8)
+        .setAlpha(0.55)
+        .setDepth(11)
+        .setVisible(PerformanceMonitor.shouldShowGlowHalos());
+      this.glowHalos.push(portalGlow);
+    }
     const portal = this.scene.physics.add.staticImage(x, y, 'obj_goal_portal').setDepth(12);
     this.goalPortal = portal;
     this.scene.tweens.add({
@@ -155,8 +170,15 @@ export class LevelManager {
 
   private syncParallaxSizes(): void {
     const cam = this.scene.cameras.main;
-    const spanW = Math.max(1600, Math.ceil(cam.width / Math.max(0.5, cam.zoom)) + 240);
+    const zoom = Math.max(0.5, cam.zoom);
+    const viewW = Math.ceil(cam.width / zoom);
+    const viewH = Math.ceil(cam.height / zoom);
+    const spanW = Math.max(1600, viewW + 240);
     const centerX = cam.width * 0.5;
+    if (this.skyImg) {
+      this.skyImg.setPosition(centerX, cam.height * 0.5);
+      this.skyImg.setDisplaySize(viewW + 120, viewH + 120);
+    }
     for (const tp of this.tileParallax) {
       tp.sprite.setPosition(centerX, tp.centerY);
       tp.sprite.width = spanW;
@@ -170,12 +192,22 @@ export class LevelManager {
     const spanW = Math.max(1600, Math.ceil(cam.width) + 240);
     const centerX = cam.width * 0.5;
 
-    // 1. Multi-stop Sky Gradient Backdrop (ensures zero gaps on ultra-wide/tall displays)
-    const sky = this.scene.add.graphics().setScrollFactor(0).setDepth(-35);
-    const topC = Phaser.Display.Color.HexStringToColor(p.skyTop).color;
+    // 1. Camera-fitted Sky Gradient Image (eliminates giant off-screen Graphics fillRect overdraw)
+    const skyKey = `fx_sky_w${wid}`;
+    if (this.scene.textures.exists(skyKey)) {
+      this.skyImg = this.scene.add
+        .image(centerX, cam.height * 0.5, skyKey)
+        .setDisplaySize(cam.width + 120, cam.height + 120)
+        .setScrollFactor(0)
+        .setDepth(-35);
+    } else {
+      const sky = this.scene.add.graphics().setScrollFactor(0).setDepth(-35);
+      const topC = Phaser.Display.Color.HexStringToColor(p.skyTop).color;
+      const botC = Phaser.Display.Color.HexStringToColor(p.skyBottom).color;
+      sky.fillGradientStyle(topC, topC, botC, botC, 1);
+      sky.fillRect(-100, -100, cam.width + 200, cam.height + 200);
+    }
     const botC = Phaser.Display.Color.HexStringToColor(p.skyBottom).color;
-    sky.fillGradientStyle(topC, topC, botC, botC, 1);
-    sky.fillRect(-500, -400, 3800, 2200);
 
     this.resizeListener = () => this.syncParallaxSizes();
     this.scene.scale.on('resize', this.resizeListener);
@@ -245,6 +277,11 @@ export class LevelManager {
       .setDepth(-26);
     this.tileParallax.push({ sprite: farMountains, factor: 0.18, centerY: 440 });
 
+    // Soft atmospheric horizon mist blending distant peaks into mid canopy
+    const mistGfx = this.scene.add.graphics().setScrollFactor(0).setDepth(-24);
+    mistGfx.fillGradientStyle(this.ambientLightNum, this.ambientLightNum, botC, botC, 0.02, 0.02, 0.22, 0.22);
+    mistGfx.fillRect(-300, 340, 3200, 260);
+
     // 5. Mid Jungle Canopy / Biome Ridges + Hanging Vines
     const midCanopy = this.scene.add
       .tileSprite(centerX, 500, spanW, 480, `bg_mid_w${wid}`)
@@ -278,6 +315,7 @@ export class LevelManager {
   private buildDecorations(): void {
     const wid = this.level.worldId;
     const useHd = this.hasWorld1Hd();
+    let staticFlowerGfx: Phaser.GameObjects.Graphics | null = null;
 
     for (const d of this.level.decorations) {
       if (d.kind === 'tree') {
@@ -298,7 +336,7 @@ export class LevelManager {
         }
       } else if (d.kind === 'ancient_pillar') {
         if (useHd) {
-          this.addScaledProp(
+          const img = this.addScaledProp(
             d.x,
             d.y + 10,
             'hd_w1_ruin',
@@ -306,15 +344,25 @@ export class LevelManager {
             2,
             Math.round(d.x) % 2 === 1
           );
+          this.cullableVisuals.push({ obj: img, minX: d.x - 140, maxX: d.x + 140 });
         } else {
           const img = this.scene.add.image(d.x, d.y + 4, `prop_ruins_w${wid}`);
           img.setOrigin(0.5, 1).setScale(d.scale ?? 1).setDepth(2);
+          this.cullableVisuals.push({ obj: img, minX: d.x - 130, maxX: d.x + 130 });
         }
       } else if (d.kind === 'waterfall') {
-        if (!this.waterfallBatchGfx) {
-          this.waterfallBatchGfx = this.scene.add.graphics().setDepth(1);
+        const sc = d.scale ?? 1;
+        const streamKey = `fx_waterfall_w${wid}`;
+        if (this.scene.textures.exists(streamKey)) {
+          const stream = this.scene.add
+            .tileSprite(d.x, d.y - 92 * sc, 68 * sc, 212 * sc, streamKey)
+            .setDepth(1);
+          const foam = this.scene.add
+            .image(d.x, d.y + 12, 'fx_waterfall_foam')
+            .setScale(sc)
+            .setDepth(2);
+          this.waterfalls.push({ stream, foam, x: d.x, scale: sc });
         }
-        this.waterfallDefs.push({ x: d.x, y: d.y, scale: d.scale ?? 1 });
       } else if (d.kind === 'flower_patch' || d.kind === 'glow_mushroom' || d.kind === 'crystal_cluster') {
         if (useHd) {
           const bush = this.addScaledProp(
@@ -327,7 +375,9 @@ export class LevelManager {
           );
           this.swayingProps.push({ obj: bush, phase: d.x * 0.02, amp: 0.018 });
         } else {
-          const g = this.scene.add.graphics().setDepth(4);
+          if (!staticFlowerGfx) {
+            staticFlowerGfx = this.scene.add.graphics().setDepth(4);
+          }
           const col =
             d.kind === 'glow_mushroom'
               ? 0x22d3ee
@@ -335,12 +385,12 @@ export class LevelManager {
                 ? 0xa855f7
                 : 0xf472b6;
           for (let i = -2; i <= 2; i++) {
-            g.fillStyle(0x166534, 1);
-            g.fillRect(d.x + i * 16 - 2, d.y - 18, 4, 18);
-            g.fillStyle(col, 1);
-            g.fillCircle(d.x + i * 16, d.y - 20, 7);
-            g.fillStyle(0xfef08a, 1);
-            g.fillCircle(d.x + i * 16, d.y - 20, 2.5);
+            staticFlowerGfx.fillStyle(0x166534, 1);
+            staticFlowerGfx.fillRect(d.x + i * 16 - 2, d.y - 18, 4, 18);
+            staticFlowerGfx.fillStyle(col, 1);
+            staticFlowerGfx.fillCircle(d.x + i * 16, d.y - 20, 7);
+            staticFlowerGfx.fillStyle(0xfef08a, 1);
+            staticFlowerGfx.fillCircle(d.x + i * 16, d.y - 20, 2.5);
           }
         }
       }
@@ -390,19 +440,24 @@ export class LevelManager {
       }
 
       if (pl.w >= 260) {
-        this.scene.add
+        const rock = this.scene.add
           .image(pl.x + pl.w * 0.74, pl.y + 6, `prop_rock_w${wid}`)
           .setOrigin(0.5, 1)
           .setDepth(4)
           .setScale(0.85);
+        this.cullableVisuals.push({ obj: rock, minX: rock.x - 70, maxX: rock.x + 70 });
       }
 
-      // Batched animated swaying grass blades along top edge (Worlds 2-7)
-      for (let gx = pl.x + 24; gx < pl.x + pl.w - 24; gx += 46) {
-        if (!this.grassBatchGfx) {
-          this.grassBatchGfx = this.scene.add.graphics().setDepth(8);
+      // Cached swaying grass blades along top edge (Worlds 2-7, zero Graphics.clear() per frame)
+      const grassKey = `fx_grass_w${wid}`;
+      if (this.scene.textures.exists(grassKey)) {
+        for (let gx = pl.x + 24; gx < pl.x + pl.w - 24; gx += 46) {
+          const tuft = this.scene.add
+            .image(gx, pl.y + 2, grassKey)
+            .setOrigin(0.5, 1)
+            .setDepth(8);
+          this.swayingProps.push({ obj: tuft, phase: gx * 0.05, amp: 0.14, isSmallTuft: true });
         }
-        this.grassTufts.push({ x: gx, y: pl.y, phase: gx * 0.05 });
       }
     }
   }
@@ -445,7 +500,7 @@ export class LevelManager {
       if (pl.kind === 'solid') {
         if (useHd) {
           if (pl.h > 56) {
-            this.scene.add
+            const sub = this.scene.add
               .tileSprite(
                 pl.x + pl.w / 2,
                 pl.y + 42 + (pl.h - 42) / 2,
@@ -454,10 +509,12 @@ export class LevelManager {
                 'hd_w1_subsoil'
               )
               .setDepth(5);
+            this.cullableVisuals.push({ obj: sub, minX: pl.x, maxX: pl.x + pl.w });
           }
-          this.scene.add
+          const strip = this.scene.add
             .tileSprite(pl.x + pl.w / 2, pl.y + 27, pl.w, 96, 'hd_w1_plat_grass_strip')
             .setDepth(7);
+          this.cullableVisuals.push({ obj: strip, minX: pl.x, maxX: pl.x + pl.w });
         } else {
           const tile = this.scene.add.tileSprite(
             pl.x + pl.w / 2,
@@ -467,6 +524,7 @@ export class LevelManager {
             texKey
           );
           tile.setDepth(6);
+          this.cullableVisuals.push({ obj: tile, minX: pl.x, maxX: pl.x + pl.w });
         }
         const collider = this.physics.solidPlatforms.create(
           pl.x + pl.w / 2,
@@ -474,15 +532,17 @@ export class LevelManager {
           undefined
         ) as Phaser.Physics.Arcade.Image;
         collider.setVisible(false).setDisplaySize(pl.w, pl.h).refreshBody();
+        this.physics.registerSurfaceSpan(pl.x, pl.x + pl.w, pl.y);
       } else if (pl.kind === 'oneway') {
         if (useHd) {
           const hdKey = Math.round(pl.x / 100) % 2 === 0 ? 'hd_w1_plat_grass' : 'hd_w1_plat_stone';
           const visW = pl.w + 16;
           const visH = Math.max(pl.h + 44, 68);
-          this.scene.add
+          const vis = this.scene.add
             .image(pl.x + pl.w / 2, pl.y + visH / 2 - 14, hdKey)
             .setDisplaySize(visW, visH)
             .setDepth(7);
+          this.cullableVisuals.push({ obj: vis, minX: pl.x - 16, maxX: pl.x + pl.w + 16 });
         } else {
           const texH = pl.h + 18;
           const pKey = this.getOrCreatePlatformTexture(`plat_oneway_${pl.w}_${wid}`, pl.w, texH, (ctx) => {
@@ -516,7 +576,8 @@ export class LevelManager {
               ctx.stroke();
             }
           });
-          this.scene.add.image(pl.x + pl.w / 2, pl.y + texH / 2 - 2, pKey).setDepth(7);
+          const vis = this.scene.add.image(pl.x + pl.w / 2, pl.y + texH / 2 - 2, pKey).setDepth(7);
+          this.cullableVisuals.push({ obj: vis, minX: pl.x, maxX: pl.x + pl.w });
         }
 
         const col = this.physics.oneWayPlatforms.create(
@@ -525,13 +586,15 @@ export class LevelManager {
           undefined
         ) as Phaser.Physics.Arcade.Image;
         col.setVisible(false).setDisplaySize(pl.w, pl.h).refreshBody();
+        this.physics.registerSurfaceSpan(pl.x, pl.x + pl.w, pl.y);
       } else if (pl.kind === 'bridge') {
         if (useHd) {
           // Wooden plank deck sits at ~72% down the bridge art -> center at pl.y - 20 aligns deck with pl.y
-          this.scene.add
+          const vis = this.scene.add
             .image(pl.x + pl.w / 2, pl.y - 20, 'hd_w1_plat_bridge')
             .setDisplaySize(pl.w + 18, 92)
             .setDepth(7);
+          this.cullableVisuals.push({ obj: vis, minX: pl.x - 18, maxX: pl.x + pl.w + 18 });
         } else {
           const pKey = this.getOrCreatePlatformTexture(`plat_bridge_${pl.w}_${wid}`, pl.w, pl.h + 8, (ctx) => {
             const plankW = 26;
@@ -559,7 +622,8 @@ export class LevelManager {
             ctx.lineTo(pl.w - 2, pl.h - 4);
             ctx.stroke();
           });
-          this.scene.add.image(pl.x + pl.w / 2, pl.y + pl.h / 2 + 2, pKey).setDepth(7);
+          const vis = this.scene.add.image(pl.x + pl.w / 2, pl.y + pl.h / 2 + 2, pKey).setDepth(7);
+          this.cullableVisuals.push({ obj: vis, minX: pl.x, maxX: pl.x + pl.w });
         }
         const col = this.physics.oneWayPlatforms.create(
           pl.x + pl.w / 2,
@@ -567,6 +631,7 @@ export class LevelManager {
           undefined
         ) as Phaser.Physics.Arcade.Image;
         col.setVisible(false).setDisplaySize(pl.w, pl.h).refreshBody();
+        this.physics.registerSurfaceSpan(pl.x, pl.x + pl.w, pl.y);
       } else if (pl.kind === 'ice') {
         const pKey = this.getOrCreatePlatformTexture(`plat_ice_${pl.w}`, pl.w, pl.h + 10, (ctx) => {
           const ig = ctx.createLinearGradient(0, 0, 0, pl.h);
@@ -590,13 +655,15 @@ export class LevelManager {
             ctx.fill();
           }
         });
-        this.scene.add.image(pl.x + pl.w / 2, pl.y + pl.h / 2 + 2, pKey).setDepth(7);
+        const vis = this.scene.add.image(pl.x + pl.w / 2, pl.y + pl.h / 2 + 2, pKey).setDepth(7);
+        this.cullableVisuals.push({ obj: vis, minX: pl.x, maxX: pl.x + pl.w });
         const col = this.physics.icePlatforms.create(
           pl.x + pl.w / 2,
           pl.y + pl.h / 2,
           undefined
         ) as Phaser.Physics.Arcade.Image;
         col.setVisible(false).setDisplaySize(pl.w, pl.h).refreshBody();
+        this.physics.registerSurfaceSpan(pl.x, pl.x + pl.w, pl.y);
       } else if (pl.kind === 'moving' || pl.kind === 'elevator') {
         const visH = useHd ? Math.max(pl.h + 26, 50) : pl.h + 12;
         const topPad = useHd ? 9 : 2;
@@ -745,11 +812,13 @@ export class LevelManager {
         this.physics.rotatingPlatforms.push(sp);
       }
     }
+    this.physics.finalizeSurfaceSpans();
   }
 
   private buildHazards(): void {
+    if (this.level.hazards.length === 0) return;
+    const g = this.scene.add.graphics().setDepth(9);
     for (const h of this.level.hazards) {
-      const g = this.scene.add.graphics().setDepth(9);
       if (h.kind === 'lava') {
         g.fillGradientStyle(0xea580c, 0xea580c, 0x7c2d12, 0x7c2d12, 0.94);
         g.fillRect(h.x, h.y, h.w, h.h);
@@ -772,6 +841,8 @@ export class LevelManager {
   }
 
   private buildInteractives(): void {
+    let staticWindGfx: Phaser.GameObjects.Graphics | null = null;
+    let staticCaveGfx: Phaser.GameObjects.Graphics | null = null;
     for (const inter of this.level.interactives) {
       if (inter.kind === 'push_box' || inter.kind === 'move_stone') {
         const box = this.physics.pushBoxes.create(inter.x, inter.y - 27, 'obj_push_box') as Phaser.Physics.Arcade.Image;
@@ -789,25 +860,34 @@ export class LevelManager {
         (sp.body as Phaser.Physics.Arcade.Body).setAllowGravity(false);
         this.fallingHazards.push({ sprite: sp, originY: inter.y, triggered: false, timer: 0 });
       } else if (inter.kind === 'rope') {
-        const gfx = this.scene.add.graphics().setDepth(11);
+        const len = inter.length ?? 180;
+        const sprite = this.scene.add
+          .image(inter.x, inter.y, 'fx_rope_vine')
+          .setOrigin(0.5, 0)
+          .setScale(1, len / 188)
+          .setDepth(11);
         this.ropes.push({
           x: inter.x,
           y: inter.y,
-          length: inter.length ?? 180,
+          length: len,
           angle: 0.25,
           angVel: 0,
-          gfx,
+          sprite,
         });
       } else if (inter.kind === 'wind_up') {
         this.windZones.push(new Phaser.Geom.Rectangle(inter.x - 45, inter.y - 260, 90, 260));
-        const wg = this.scene.add.graphics().setDepth(5);
-        wg.lineStyle(3, 0xe0f2fe, 0.48);
+        if (!staticWindGfx) {
+          staticWindGfx = this.scene.add.graphics().setDepth(5);
+          staticWindGfx.lineStyle(3, 0xe0f2fe, 0.48);
+        }
         for (let i = -2; i <= 2; i++) {
-          wg.lineBetween(inter.x + i * 16, inter.y, inter.x + i * 16, inter.y - 230);
+          staticWindGfx.lineBetween(inter.x + i * 16, inter.y, inter.x + i * 16, inter.y - 230);
         }
       } else if (inter.kind === 'switch' && inter.linkId) {
-        const sw = this.scene.physics.add.staticImage(inter.x, inter.y - 17, 'obj_switch_off').setDepth(10);
-        this.switches.push({ sprite: sw, linkId: inter.linkId, activated: false });
+        const sw = this.switchesGroup.create(inter.x, inter.y - 17, 'obj_switch_off') as Phaser.Physics.Arcade.Image;
+        sw.setDepth(10);
+        const link: SwitchLink = { sprite: sw, linkId: inter.linkId, activated: false };
+        sw.setData('switchLink', link);
       } else if (inter.kind === 'hidden_door' && inter.linkId) {
         const rtKey = this.getOrCreatePlatformTexture('obj_stone_door_168', 40, 168, (ctx) => {
           ctx.fillStyle = '#475569';
@@ -823,61 +903,25 @@ export class LevelManager {
         this.doors.set(inter.linkId, door);
       } else if (inter.kind === 'chest') {
         const useHdChest = this.hasWorld1Hd() && this.scene.textures.exists('hd_w1_chest');
-        const chest = this.scene.physics.add
-          .staticImage(inter.x, inter.y - 25, useHdChest ? 'hd_w1_chest' : 'obj_chest_closed')
-          .setDepth(10);
+        const chest = this.chestsGroup.create(
+          inter.x,
+          inter.y - 25,
+          useHdChest ? 'hd_w1_chest' : 'obj_chest_closed'
+        ) as Phaser.Physics.Arcade.Image;
+        chest.setDepth(10);
         if (useHdChest) {
           const ratio = 52 / Math.max(1, chest.height);
           chest.setScale(ratio).refreshBody();
         }
-        let opened = false;
-        this.scene.physics.add.overlap(this.player.sprite, chest, () => {
-          if (opened) return;
-          opened = true;
-          if (useHdChest) {
-            chest.setTint(0xfef08a).setAlpha(0.75);
-            this.scene.tweens.add({
-              targets: chest,
-              scaleX: chest.scaleX * 1.15,
-              scaleY: chest.scaleY * 0.85,
-              yoyo: true,
-              duration: 140,
-            });
-          } else {
-            chest.setTexture('obj_chest_open');
-          }
-          AudioManager.playChest();
-          const reward = inter.rewardGems ?? 25;
-          this.gemsCollected += reward;
-          this.onBanner(`Treasure Chest! +${reward} Gems`);
-          if (inter.powerUp) {
-            this.powerUps.activate(inter.powerUp);
-          }
-          for (let i = 0; i < 10; i++) {
-            this.particles.emitOne(
-              chest.x,
-              chest.y - 12,
-              (Math.random() - 0.5) * 185,
-              -85 - Math.random() * 110,
-              0xffffff,
-              0.55,
-              0.3,
-              0.58,
-              { texture: 'collect_rare_gem', depth: 24, gravity: 240 }
-            );
-          }
-        });
+        chest.setData('opened', false);
+        chest.setData('useHdChest', useHdChest);
+        chest.setData('rewardGems', inter.rewardGems ?? 25);
+        if (inter.powerUp) chest.setData('powerUp', inter.powerUp);
       } else if (inter.kind === 'checkpoint') {
-        const cp = this.scene.physics.add.staticImage(inter.x, inter.y - 42, 'obj_checkpoint').setDepth(10);
-        let active = false;
-        this.scene.physics.add.overlap(this.player.sprite, cp, () => {
-          if (active) return;
-          active = true;
-          cp.setTexture('obj_checkpoint_active');
-          this.player.setCheckpoint(cp.x, inter.y);
-          AudioManager.playCheckpoint();
-          this.onBanner('Checkpoint Reached');
-        });
+        const cp = this.checkpointsGroup.create(inter.x, inter.y - 42, 'obj_checkpoint') as Phaser.Physics.Arcade.Image;
+        cp.setDepth(10);
+        cp.setData('activeCp', false);
+        cp.setData('groundY', inter.y);
       } else if (inter.kind === 'question_box') {
         const qBox = this.questionBoxes.create(
           inter.x,
@@ -904,11 +948,13 @@ export class LevelManager {
           duration: 850,
         });
       } else if (inter.kind === 'cave_entrance') {
-        const cave = this.scene.add.graphics().setDepth(3);
-        cave.fillStyle(0x090d16, 0.88);
-        cave.fillRoundedRect(inter.x - 32, inter.y - 72, 64, 74, { tl: 32, tr: 32, bl: 0, br: 0 });
-        cave.lineStyle(4, 0x475569, 1);
-        cave.strokeRoundedRect(inter.x - 32, inter.y - 72, 64, 74, { tl: 32, tr: 32, bl: 0, br: 0 });
+        if (!staticCaveGfx) {
+          staticCaveGfx = this.scene.add.graphics().setDepth(3);
+        }
+        staticCaveGfx.fillStyle(0x090d16, 0.88);
+        staticCaveGfx.fillRoundedRect(inter.x - 32, inter.y - 72, 64, 74, { tl: 32, tr: 32, bl: 0, br: 0 });
+        staticCaveGfx.lineStyle(4, 0x475569, 1);
+        staticCaveGfx.strokeRoundedRect(inter.x - 32, inter.y - 72, 64, 74, { tl: 32, tr: 32, bl: 0, br: 0 });
       }
     }
 
@@ -929,26 +975,76 @@ export class LevelManager {
       this.player.takeDamage(1, sp.x);
     });
 
-    for (const sw of this.switches) {
-      this.scene.physics.add.overlap(this.player.sprite, sw.sprite, () => {
-        if (sw.activated) return;
-        sw.activated = true;
-        sw.sprite.setTexture('obj_switch_on');
-        AudioManager.playSwitch();
-        const door = this.doors.get(sw.linkId);
-        if (door) {
-          this.onBanner('Secret Vault Opened!');
-          this.camera.panTo(door.x, door.y, 900);
-          this.scene.tweens.add({
-            targets: door,
-            y: door.y - 165,
-            alpha: 0,
-            duration: 650,
-            onComplete: () => door.destroy(),
-          });
-        }
-      });
-    }
+    this.scene.physics.add.overlap(this.player.sprite, this.chestsGroup, (_p, chObj) => {
+      const chest = chObj as Phaser.Physics.Arcade.Image;
+      if (!chest.active || chest.getData('opened')) return;
+      chest.setData('opened', true);
+      const useHdChest = Boolean(chest.getData('useHdChest'));
+      if (useHdChest) {
+        chest.setTint(0xfef08a).setAlpha(0.75);
+        this.scene.tweens.add({
+          targets: chest,
+          scaleX: chest.scaleX * 1.15,
+          scaleY: chest.scaleY * 0.85,
+          yoyo: true,
+          duration: 140,
+        });
+      } else {
+        chest.setTexture('obj_chest_open');
+      }
+      AudioManager.playChest();
+      const reward = Number(chest.getData('rewardGems')) || 25;
+      this.gemsCollected += reward;
+      this.onBanner(`Treasure Chest! +${reward} Gems`);
+      const powerUp = chest.getData('powerUp') as PowerUpType | undefined;
+      if (powerUp) {
+        this.powerUps.activate(powerUp);
+      }
+      for (let i = 0; i < 10; i++) {
+        this.particles.emitOne(
+          chest.x,
+          chest.y - 12,
+          (Math.random() - 0.5) * 185,
+          -85 - Math.random() * 110,
+          0xffffff,
+          0.55,
+          0.3,
+          0.58,
+          { texture: 'collect_rare_gem', depth: 24, gravity: 240 }
+        );
+      }
+    });
+
+    this.scene.physics.add.overlap(this.player.sprite, this.checkpointsGroup, (_p, cpObj) => {
+      const cp = cpObj as Phaser.Physics.Arcade.Image;
+      if (!cp.active || cp.getData('activeCp')) return;
+      cp.setData('activeCp', true);
+      cp.setTexture('obj_checkpoint_active');
+      this.player.setCheckpoint(cp.x, Number(cp.getData('groundY')) || cp.y + 42);
+      AudioManager.playCheckpoint();
+      this.onBanner('Checkpoint Reached');
+    });
+
+    this.scene.physics.add.overlap(this.player.sprite, this.switchesGroup, (_p, swObj) => {
+      const swSprite = swObj as Phaser.Physics.Arcade.Image;
+      const sw = swSprite.getData('switchLink') as SwitchLink | undefined;
+      if (!sw || sw.activated) return;
+      sw.activated = true;
+      sw.sprite.setTexture('obj_switch_on');
+      AudioManager.playSwitch();
+      const door = this.doors.get(sw.linkId);
+      if (door) {
+        this.onBanner('Secret Vault Opened!');
+        this.camera.panTo(door.x, door.y, 900);
+        this.scene.tweens.add({
+          targets: door,
+          y: door.y - 165,
+          alpha: 0,
+          duration: 650,
+          onComplete: () => door.destroy(),
+        });
+      }
+    });
   }
 
   private triggerQuestionBox(box: Phaser.Physics.Arcade.Image): void {
@@ -1015,21 +1111,40 @@ export class LevelManager {
         tex = POWERUP_MAP[c.powerUp].iconKey;
       }
 
-      const sp = this.scene.physics.add.image(c.x, c.y, tex).setDepth(14);
-      (sp.body as Phaser.Physics.Arcade.Body).setAllowGravity(false);
+      const sp = this.collectiblesGroup.create(c.x, c.y, tex) as Phaser.Physics.Arcade.Image;
+      sp.setDepth(14);
+      const cBody = sp.body as Phaser.Physics.Arcade.Body;
+      cBody.setAllowGravity(false);
+      cBody.moves = false;
+
+      let halo: Phaser.GameObjects.Image | undefined;
+      if (c.kind === 'crystal' && this.scene.textures.exists('fx_sunbeam_glow')) {
+        halo = this.scene.add
+          .image(c.x, c.y, 'fx_sunbeam_glow')
+          .setTint(0x38bdf8)
+          .setScale(0.75)
+          .setAlpha(0.45)
+          .setDepth(13)
+          .setVisible(PerformanceMonitor.shouldShowGlowHalos());
+        this.glowHalos.push(halo);
+      }
       const item: CollectibleItem = {
         sprite: sp,
+        halo,
         kind: c.kind,
         powerUp: c.powerUp,
         baseY: c.y,
       };
+      sp.setData('item', item);
       this.collectibles.push(item);
-
-      this.scene.physics.add.overlap(this.player.sprite, sp, () => {
-        if (!sp.active) return;
-        this.collectItem(item);
-      });
     }
+
+    this.scene.physics.add.overlap(this.player.sprite, this.collectiblesGroup, (_p, cObj) => {
+      const sp = cObj as Phaser.Physics.Arcade.Image;
+      if (!sp.active) return;
+      const item = sp.getData('item') as CollectibleItem | undefined;
+      if (item) this.collectItem(item);
+    });
   }
 
   private collectItem(item: CollectibleItem): void {
@@ -1037,6 +1152,10 @@ export class LevelManager {
     const x = item.sprite.x;
     const y = item.sprite.y;
     item.sprite.destroy();
+    if (item.halo && item.halo.active) {
+      item.halo.destroy();
+      item.halo = undefined;
+    }
 
     if (item.kind === 'gem') {
       this.gemsCollected += 5;
@@ -1094,7 +1213,6 @@ export class LevelManager {
     const camX = cam.scrollX;
     const viewLeft = cam.worldView.x;
     const viewRight = viewLeft + cam.worldView.width;
-    const reducedFx = PerformanceMonitor.shouldUseReducedEffects();
 
     // Seamless Parallax TileSprites + Cloud Drift
     for (let i = 0; i < this.tileParallax.length; i++) {
@@ -1103,74 +1221,71 @@ export class LevelManager {
       tp.sprite.tilePositionX = camX * tp.factor + drift;
     }
 
-    if (this.sunRays) {
-      this.sunRays.setAlpha(0.75 + Math.sin(elapsedSec * 1.4) * 0.25);
+    const tier = PerformanceMonitor.getQualityTier();
+    const reducedEffects = tier === 'low';
+    if (this.sunRays && !reducedEffects) {
+      this.sunRays.setAlpha(0.72 + Math.sin(elapsedSec * 1.4) * 0.22);
     }
 
-    // Viewport-culled breeze sway on trees & bushes
+    const showHalos = PerformanceMonitor.shouldShowGlowHalos();
+    for (let i = 0; i < this.glowHalos.length; i++) {
+      const h = this.glowHalos[i];
+      if (!h.active) continue;
+      const inView = showHalos && h.x >= viewLeft - 140 && h.x <= viewRight + 140;
+      if (h.visible !== inView) h.setVisible(inView);
+      if (inView) {
+        const pulse = 1 + Math.sin(elapsedSec * 2.8 + i) * 0.08;
+        h.setScale(1.65 * pulse);
+      }
+    }
+
+    // Viewport-culled static platform & decoration visuals (cuts off-screen draw calls)
+    const visMinX = viewLeft - 240;
+    const visMaxX = viewRight + 240;
+    for (let i = 0; i < this.cullableVisuals.length; i++) {
+      const cv = this.cullableVisuals[i];
+      const vis = cv.maxX >= visMinX && cv.minX <= visMaxX;
+      if (cv.obj.visible !== vis) cv.obj.setVisible(vis);
+    }
+
+    // Viewport-culled breeze sway on trees, bushes & grass tufts
     const propMinX = viewLeft - 240;
     const propMaxX = viewRight + 240;
+    const swayBase = elapsedSec * 1.6;
     for (let i = 0; i < this.swayingProps.length; i++) {
       const sp = this.swayingProps[i];
-      const vis = sp.obj.x >= propMinX && sp.obj.x <= propMaxX;
+      const vis = (!reducedEffects || !sp.isSmallTuft) && sp.obj.x >= propMinX && sp.obj.x <= propMaxX;
       if (sp.obj.visible !== vis) sp.obj.setVisible(vis);
-      if (vis) {
-        sp.obj.rotation = Math.sin(elapsedSec * 1.6 + sp.phase) * sp.amp;
+      if (vis && (!reducedEffects || !sp.isSmallTuft)) {
+        sp.obj.rotation = Math.sin(swayBase + sp.phase) * sp.amp;
       }
     }
 
-    // Batched & viewport-culled swaying grass blades (1 draw batch instead of 100+ Graphics)
-    this.grassThrottleTick++;
-    if (this.grassBatchGfx && this.grassTufts.length > 0 && (!reducedFx || (this.grassThrottleTick & 1) === 0)) {
-      const gMinX = viewLeft - 60;
-      const gMaxX = viewRight + 60;
-      this.grassBatchGfx.clear();
-      this.grassBatchGfx.lineStyle(2.4, this.grassColorNum, 1);
-      for (let i = 0; i < this.grassTufts.length; i++) {
-        const gt = this.grassTufts[i];
-        if (gt.x < gMinX || gt.x > gMaxX) continue;
-        const sway = Math.sin(elapsedSec * 2.8 + gt.phase) * 4;
-        this.grassBatchGfx.lineBetween(gt.x - 5, gt.y + 2, gt.x - 7 + sway, gt.y - 12);
-        this.grassBatchGfx.lineBetween(gt.x, gt.y + 2, gt.x + sway * 1.2, gt.y - 16);
-        this.grassBatchGfx.lineBetween(gt.x + 5, gt.y + 2, gt.x + 7 + sway, gt.y - 11);
+    // Viewport-culled animated waterfalls (TileSprite scroll, zero Graphics.clear())
+    const wfMinX = viewLeft - 140;
+    const wfMaxX = viewRight + 140;
+    const wfScrollY = -elapsedSec * 120;
+    for (let i = 0; i < this.waterfalls.length; i++) {
+      const wf = this.waterfalls[i];
+      const inView = wf.x >= wfMinX && wf.x <= wfMaxX;
+      if (wf.stream.visible !== inView) {
+        wf.stream.setVisible(inView);
+        wf.foam.setVisible(inView);
+      }
+      if (inView) {
+        wf.stream.tilePositionY = wfScrollY;
       }
     }
 
-    // Batched & viewport-culled waterfalls
-    if (this.waterfallBatchGfx && this.waterfallDefs.length > 0) {
-      const wfMinX = viewLeft - 140;
-      const wfMaxX = viewRight + 140;
-      this.waterfallBatchGfx.clear();
-      const shift = (elapsedSec * 115) % 40;
-      const foamPulse = Math.sin(elapsedSec * 8) * 3;
-      for (let i = 0; i < this.waterfallDefs.length; i++) {
-        const wf = this.waterfallDefs[i];
-        if (wf.x < wfMinX || wf.x > wfMaxX) continue;
-        const wx = wf.x;
-        const wy = wf.y;
-        const sc = wf.scale;
-        this.waterfallBatchGfx.fillStyle(this.waterColorNum, 0.58);
-        this.waterfallBatchGfx.fillRoundedRect(wx - 34 * sc, wy - 200 * sc, 68 * sc, 215 * sc, 10);
-        this.waterfallBatchGfx.fillStyle(0xe0f2fe, 0.42);
-        this.waterfallBatchGfx.fillRect(wx - 14 * sc, wy - 196 * sc, 28 * sc, 206 * sc);
-        this.waterfallBatchGfx.fillStyle(0xffffff, 0.72);
-        for (let y = wy - 190 * sc + shift; y < wy + 8; y += 40) {
-          this.waterfallBatchGfx.fillRoundedRect(wx - 22 * sc, y, 10 * sc, 20, 4);
-          this.waterfallBatchGfx.fillRoundedRect(wx + 8 * sc, y + 16, 9 * sc, 18, 4);
-        }
-        this.waterfallBatchGfx.fillStyle(0xffffff, 0.78);
-        this.waterfallBatchGfx.fillCircle(wx - 18 * sc, wy + 12, 11 * sc + foamPulse * 0.4);
-        this.waterfallBatchGfx.fillCircle(wx, wy + 14, 14 * sc - foamPulse * 0.3);
-        this.waterfallBatchGfx.fillCircle(wx + 18 * sc, wy + 12, 11 * sc + foamPulse * 0.4);
-      }
-    }
-
-    // Weather particles wrap dynamically to active viewport dimensions
+    // Weather particles wrap dynamically to active viewport dimensions & adaptive quality tier
     const wMaxX = Math.max(1430, cam.width + 40);
     const wMaxY = Math.max(770, cam.height + 40);
-    const activeWeatherCount = reducedFx
-      ? Math.min(this.weatherParticles.length, 14)
-      : this.weatherParticles.length;
+    const activeWeatherCount =
+      tier === 'low'
+        ? Math.min(this.weatherParticles.length, 10)
+        : tier === 'medium'
+          ? Math.min(this.weatherParticles.length, 18)
+          : this.weatherParticles.length;
     for (let i = 0; i < this.weatherParticles.length; i++) {
       const wp = this.weatherParticles[i];
       if (i >= activeWeatherCount) {
@@ -1193,6 +1308,7 @@ export class LevelManager {
     const cMinX = viewLeft - 140;
     const cMaxX = viewRight + 140;
     const magnetRadiusSq = 290 * 290;
+    const bobTime = elapsedSec * 3.4;
 
     for (let i = 0; i < this.collectibles.length; i++) {
       const c = this.collectibles[i];
@@ -1205,41 +1321,35 @@ export class LevelManager {
           const ang = Math.atan2(dy, dx);
           c.sprite.x += Math.cos(ang) * 440 * dt;
           c.sprite.y += Math.sin(ang) * 440 * dt;
+          if (c.halo && c.halo.active) {
+            c.halo.setPosition(c.sprite.x, c.sprite.y);
+          }
           continue;
         }
       }
       const inView = c.sprite.x >= cMinX && c.sprite.x <= cMaxX;
       if (c.sprite.visible !== inView) c.sprite.setVisible(inView);
-      if (inView) {
-        c.sprite.y = c.baseY + Math.sin(elapsedSec * 3.4 + c.sprite.x * 0.02) * 6;
+      if (inView && !reducedEffects) {
+        c.sprite.y = c.baseY + Math.sin(bobTime + c.sprite.x * 0.02) * 6;
       }
     }
 
-    // Viewport-culled Ropes pendulum & grab check
+    // Viewport-culled Ropes pendulum & grab check (zero Graphics.clear())
     for (let i = 0; i < this.ropes.length; i++) {
       const r = this.ropes[i];
       const inView = r.x >= viewLeft - r.length - 60 && r.x <= viewRight + r.length + 60;
       if (!inView) {
-        if (r.gfx.visible) r.gfx.setVisible(false);
+        if (r.sprite.visible) r.sprite.setVisible(false);
         continue;
       }
-      if (!r.gfx.visible) r.gfx.setVisible(true);
+      if (!r.sprite.visible) r.sprite.setVisible(true);
 
       r.angVel += -0.9 * Math.sin(r.angle) * dt;
       r.angle += r.angVel * dt;
+      r.sprite.rotation = -r.angle;
+
       const tipX = r.x + Math.sin(r.angle) * r.length;
       const tipY = r.y + Math.cos(r.angle) * r.length;
-
-      r.gfx.clear();
-      r.gfx.lineStyle(6, 0x365314, 1);
-      r.gfx.lineBetween(r.x, r.y, tipX, tipY);
-      r.gfx.lineStyle(2.5, 0x84cc16, 1);
-      r.gfx.lineBetween(r.x, r.y, tipX, tipY);
-      r.gfx.fillStyle(0x22c55e, 1);
-      r.gfx.fillCircle(tipX, tipY, 10);
-      r.gfx.lineStyle(2, 0x052e16, 1);
-      r.gfx.strokeCircle(tipX, tipY, 10);
-
       const dx = px - tipX;
       const dy = py - tipY;
       if (dx * dx + dy * dy < 1936) {
@@ -1302,5 +1412,22 @@ export class LevelManager {
       this.scene.scale.off('resize', this.resizeListener);
       this.resizeListener = null;
     }
+    if (this.goalPortal) {
+      this.scene.tweens.killTweensOf(this.goalPortal);
+    }
+    this.collectibles = [];
+    this.ropes = [];
+    this.doors.clear();
+    this.fallingHazards = [];
+    this.windZones = [];
+    this.waterRects = [];
+    this.waterfalls = [];
+    this.swayingProps = [];
+    this.cullableVisuals = [];
+    this.tileParallax = [];
+    this.skyImg = null;
+    this.glowHalos = [];
+    this.weatherParticles = [];
+    this.goalPortal = null;
   }
 }

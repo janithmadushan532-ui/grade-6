@@ -3,7 +3,6 @@ import { BootScene } from './scenes/BootScene';
 import { GameScene } from './scenes/GameScene';
 import { MenuBackgroundScene } from './scenes/MenuBackgroundScene';
 import { PreloaderScene } from './scenes/PreloaderScene';
-import { PerformanceMonitor } from './systems/PerformanceMonitor';
 import { SaveManager } from './systems/SaveManager';
 
 class PhaserGameController {
@@ -12,7 +11,7 @@ class PhaserGameController {
   public mount(container: HTMLElement): void {
     if (this.game) return;
     const quality = SaveManager.getReadOnlyData().settings.quality;
-    const useAntialias = quality === 'high' && !PerformanceMonitor.isLowEndDevice();
+    const useAntialias = quality !== 'performance';
 
     this.game = new Phaser.Game({
       type: Phaser.AUTO,
@@ -21,12 +20,13 @@ class PhaserGameController {
       height: 720,
       transparent: true,
       antialias: useAntialias,
+      antialiasGL: false,
+      desynchronized: true,
       roundPixels: false,
       powerPreference: 'high-performance',
-      desynchronized: true,
       batchSize: 2048,
       fps: {
-        smoothStep: true,
+        smoothStep: false,
       },
       scale: {
         mode: Phaser.Scale.EXPAND,
@@ -37,6 +37,8 @@ class PhaserGameController {
         default: 'arcade',
         arcade: {
           gravity: { x: 0, y: 1320 },
+          fixedStep: false,
+          customUpdate: true,
           debug: false,
         },
       },
@@ -51,10 +53,10 @@ class PhaserGameController {
 
   public startLevel(levelId: string): void {
     if (!this.game) return;
-    if (this.game.scene.isActive('MenuBackgroundScene')) {
+    if (this.game.scene.isActive('MenuBackgroundScene') || this.game.scene.isPaused('MenuBackgroundScene')) {
       this.game.scene.stop('MenuBackgroundScene');
     }
-    if (this.game.scene.isActive('GameScene')) {
+    if (this.game.scene.isActive('GameScene') || this.game.scene.isPaused('GameScene')) {
       this.game.scene.stop('GameScene');
     }
     this.game.scene.start('GameScene', { levelId });
@@ -62,7 +64,7 @@ class PhaserGameController {
 
   public showMenuBackground(): void {
     if (!this.game) return;
-    if (this.game.scene.isActive('GameScene')) {
+    if (this.game.scene.isActive('GameScene') || this.game.scene.isPaused('GameScene')) {
       this.game.scene.stop('GameScene');
     }
     if (this.game.scene.isPaused('MenuBackgroundScene')) {
@@ -74,7 +76,7 @@ class PhaserGameController {
 
   public stopMenuBackground(): void {
     if (!this.game) return;
-    if (this.game.scene.isActive('MenuBackgroundScene')) {
+    if (this.game.scene.isActive('MenuBackgroundScene') || this.game.scene.isPaused('MenuBackgroundScene')) {
       this.game.scene.stop('MenuBackgroundScene');
     }
   }
@@ -92,6 +94,13 @@ class PhaserGameController {
     const gs = this.game.scene.getScene('GameScene');
     if (gs && this.game.scene.isPaused('GameScene')) {
       gs.scene.resume();
+    }
+  }
+
+  public stopGameplay(): void {
+    if (!this.game) return;
+    if (this.game.scene.isActive('GameScene') || this.game.scene.isPaused('GameScene')) {
+      this.game.scene.stop('GameScene');
     }
   }
 

@@ -10,7 +10,8 @@ export class CameraSystem {
   private focusX = 0;
   private focusY = 0;
   private currentLookAhead = 110;
-  private hitstopTimer = 0;
+  private punchScale = 0;
+  private panTimer: Phaser.Time.TimerEvent | null = null;
 
   constructor(scene: Phaser.Scene, worldWidth: number, worldHeight: number) {
     this.scene = scene;
@@ -49,21 +50,19 @@ export class CameraSystem {
   }
 
   public triggerHitstop(durationMs = 45): void {
-    if (this.hitstopTimer > 0) return;
-    this.hitstopTimer = durationMs;
-    this.scene.physics.world.pause();
-    this.scene.time.delayedCall(durationMs, () => {
-      this.hitstopTimer = 0;
-      if (this.scene.scene.isActive()) {
-        this.scene.physics.world.resume();
-      }
-    });
+    // Non-blocking impact punch: never freezes physics/inputs or causes jump micro-stutters
+    this.punchScale = Math.min(0.018, this.punchScale + Math.min(0.016, durationMs * 0.00028));
+    this.triggerShake(Math.min(0.22, durationMs * 0.004));
   }
 
   public panTo(x: number, y: number, holdMs = 1300, onComplete?: () => void): void {
     this.cinematicOverride = true;
     this.cam.pan(x, y, 520, 'Sine.easeInOut', true);
-    this.scene.time.delayedCall(520 + holdMs, () => {
+    if (this.panTimer) {
+      this.panTimer.remove(false);
+    }
+    this.panTimer = this.scene.time.delayedCall(520 + holdMs, () => {
+      this.panTimer = null;
       this.cinematicOverride = false;
       onComplete?.();
     });
@@ -73,20 +72,25 @@ export class CameraSystem {
     // Ensure camera viewport never exceeds world bounds on ultra-wide or tall screens while preserving 1:1 aspect ratio
     const zoomY = this.cam.height > this.worldHeight ? this.cam.height / this.worldHeight : 1;
     const zoomX = this.cam.width > this.worldWidth ? this.cam.width / this.worldWidth : 1;
-    const targetZoom = Math.max(zoomX, zoomY);
-    if (Math.abs(this.cam.zoom - targetZoom) > 0.001) {
+    if (this.punchScale > 0.0002) {
+      this.punchScale = Math.max(0, this.punchScale - dt * 0.12);
+    } else {
+      this.punchScale = 0;
+    }
+    const targetZoom = Math.max(zoomX, zoomY) + this.punchScale;
+    if (Math.abs(this.cam.zoom - targetZoom) > 0.0008) {
       this.cam.setZoom(targetZoom);
     }
 
     if (!this.cinematicOverride) {
       const desiredLookAhead = facingRight ? 125 : -125;
-      const lookLerp = 1 - Math.exp(-4.2 * dt);
+      const lookLerp = 1 - Math.exp(-4.5 * dt);
       this.currentLookAhead += (desiredLookAhead - this.currentLookAhead) * lookLerp;
 
       const desiredX = targetX + this.currentLookAhead;
       const desiredY = targetY - 58;
-      const posLerpX = 1 - Math.exp(-8.5 * dt);
-      const posLerpY = 1 - Math.exp(-6.5 * dt);
+      const posLerpX = 1 - Math.exp(-9.2 * dt);
+      const posLerpY = 1 - Math.exp(-7.0 * dt);
 
       this.focusX += (desiredX - this.focusX) * posLerpX;
       this.focusY += (desiredY - this.focusY) * posLerpY;
@@ -101,6 +105,13 @@ export class CameraSystem {
         this.cam.scrollY + (Math.random() * 2 - 1) * intensity
       );
       this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.8);
+    }
+  }
+
+  public destroy(): void {
+    if (this.panTimer) {
+      this.panTimer.remove(false);
+      this.panTimer = null;
     }
   }
 }

@@ -80,20 +80,25 @@ export default function App() {
   // Initialize DisplayManager (100dvh visualViewport sync, fullscreen events, orientation tracking)
   useEffect(() => {
     DisplayManager.init();
+    let prevPortraitMob = DisplayManager.isMobilePortrait();
     const syncDisplayState = () => {
       const touch = DisplayManager.isTouchDevice();
       const portraitMob = DisplayManager.isMobilePortrait();
-      setIsTouchDevice(touch);
-      setIsPortraitMobile(portraitMob);
-      setIsFullscreen(DisplayManager.isFullscreen());
-      if (!portraitMob) {
-        setPortraitDismissed(false);
-      } else if (screenRef.current === 'PLAYING' && !activeMcqRef.current) {
-        GameBridge.clearAllTouch();
-        PhaserController.pauseGameplay();
-      }
-      if (!portraitMob && screenRef.current === 'PLAYING' && !activeMcqRef.current) {
-        PhaserController.resumeGameplay();
+      const fs = DisplayManager.isFullscreen();
+      setIsTouchDevice((prev) => (prev === touch ? prev : touch));
+      setIsPortraitMobile((prev) => (prev === portraitMob ? prev : portraitMob));
+      setIsFullscreen((prev) => (prev === fs ? prev : fs));
+      if (portraitMob !== prevPortraitMob) {
+        prevPortraitMob = portraitMob;
+        if (!portraitMob) {
+          setPortraitDismissed(false);
+          if (screenRef.current === 'PLAYING' && !activeMcqRef.current) {
+            PhaserController.resumeGameplay();
+          }
+        } else if (screenRef.current === 'PLAYING' && !activeMcqRef.current) {
+          GameBridge.clearAllTouch();
+          PhaserController.pauseGameplay();
+        }
       }
     };
 
@@ -176,19 +181,33 @@ export default function App() {
     };
   }, []);
 
-  // Run MenuBackgroundScene only on MENU (saves mobile CPU/GPU behind opaque sub-menus)
+  // Run MenuBackgroundScene only on MENU and stop idle GameScene behind menus/maps
   useEffect(() => {
     if (screen === 'MENU') {
       PhaserController.showMenuBackground();
     } else if (screen !== 'PLAYING' && screen !== 'PAUSED' && screen !== 'BOOT') {
       PhaserController.stopMenuBackground();
+      if (!(screen === 'SETTINGS' && returnScreen === 'PAUSED') && screen !== 'VICTORY' && screen !== 'GAME_OVER') {
+        PhaserController.stopGameplay();
+      }
     }
-  }, [screen]);
+  }, [screen, returnScreen]);
 
   const ensureInitialFullscreen = useCallback(() => {
     if (!hasAttemptedFirstFullscreenRef.current) {
       hasAttemptedFirstFullscreenRef.current = true;
       void DisplayManager.requestGameFullscreenAndLandscape();
+    }
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    void DisplayManager.toggleFullscreen();
+  }, []);
+
+  const handlePause = useCallback(() => {
+    if (screenRef.current === 'PLAYING' && !activeMcqRef.current) {
+      PhaserController.pauseGameplay();
+      setScreen('PAUSED');
     }
   }, []);
 
@@ -391,13 +410,8 @@ export default function App() {
             hud={hud}
             muted={save.settings.muted}
             isFullscreen={isFullscreen}
-            onToggleFullscreen={() => void DisplayManager.toggleFullscreen()}
-            onPause={() => {
-              if (screen === 'PLAYING' && !activeMcq) {
-                PhaserController.pauseGameplay();
-                setScreen('PAUSED');
-              }
-            }}
+            onToggleFullscreen={handleToggleFullscreen}
+            onPause={handlePause}
           />
           {screen === 'PLAYING' && !activeMcq && (
             <MobileControls

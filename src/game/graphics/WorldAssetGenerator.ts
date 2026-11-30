@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { POWERUPS } from '../data/powerups';
-import { WORLDS } from '../data/worlds';
+import { WORLDS, WORLD_MAP } from '../data/worlds';
 
 function makeCanvasTexture(
   scene: Phaser.Scene,
@@ -67,7 +67,7 @@ function drawLeafCluster(
   }
 }
 
-export function generateWorldAssets(scene: Phaser.Scene): void {
+export function generateCommonWorldAssets(scene: Phaser.Scene): void {
   // Soft glow / dust / leaf particles
   makeCanvasTexture(scene, 'particle_soft', 24, 24, (ctx) => {
     const g = ctx.createRadialGradient(12, 12, 1, 12, 12, 11);
@@ -95,6 +95,96 @@ export function generateWorldAssets(scene: Phaser.Scene): void {
     ctx.moveTo(6, 14);
     ctx.lineTo(21, 11);
     ctx.stroke();
+  });
+
+  // Soft Ground Contact Shadow (cached oval, zero per-frame blur)
+  makeCanvasTexture(scene, 'fx_ground_shadow', 76, 24, (ctx) => {
+    ctx.save();
+    ctx.translate(38, 12);
+    ctx.scale(1, 0.32);
+    const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 35);
+    g.addColorStop(0, 'rgba(4, 10, 8, 0.58)');
+    g.addColorStop(0.55, 'rgba(4, 10, 8, 0.28)');
+    g.addColorStop(1, 'rgba(4, 10, 8, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, 35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // Lightweight Ambient Halo Glow (cached once, tinted per crystal/portal/checkpoint)
+  makeCanvasTexture(scene, 'fx_sunbeam_glow', 128, 128, (ctx) => {
+    const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    g.addColorStop(0, 'rgba(255, 255, 255, 0.65)');
+    g.addColorStop(0.42, 'rgba(255, 255, 255, 0.26)');
+    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+  });
+
+  // Cached Power-Up & Shield Ring Aura (eliminates per-frame Graphics.clear())
+  makeCanvasTexture(scene, 'fx_power_aura', 96, 96, (ctx) => {
+    const g = ctx.createRadialGradient(48, 48, 22, 48, 48, 42);
+    g.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+    g.addColorStop(0.76, 'rgba(255, 255, 255, 0.22)');
+    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(48, 48, 42, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.arc(48, 48, 36, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  // Cached Vine Rope Texture (anchored top-center, rotated per pendulum step)
+  makeCanvasTexture(scene, 'fx_rope_vine', 28, 200, (ctx) => {
+    ctx.strokeStyle = '#365314';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(14, 0);
+    ctx.lineTo(14, 186);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#84cc16';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.moveTo(14, 2);
+    ctx.lineTo(14, 186);
+    ctx.stroke();
+
+    // Small decorative leaves along vine
+    ctx.fillStyle = '#4ade80';
+    for (let ly = 34; ly <= 156; ly += 42) {
+      const side = ly % 84 === 34 ? -1 : 1;
+      ctx.beginPath();
+      ctx.ellipse(14 + side * 6, ly, 6, 3, side * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Grab knot / leaf orb at bottom tip
+    ctx.fillStyle = '#22c55e';
+    ctx.strokeStyle = '#052e16';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(14, 188, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
+
+  // Cached Waterfall Base Foam
+  makeCanvasTexture(scene, 'fx_waterfall_foam', 92, 34, (ctx) => {
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.82)';
+    ctx.beginPath();
+    ctx.arc(24, 18, 12, 0, Math.PI * 2);
+    ctx.arc(46, 15, 15, 0, Math.PI * 2);
+    ctx.arc(68, 18, 12, 0, Math.PI * 2);
+    ctx.fill();
   });
 
   // Collectibles (Gems, Rare Gems, Crystals, Hearts)
@@ -629,15 +719,24 @@ export function generateWorldAssets(scene: Phaser.Scene): void {
     ctx.fill();
     ctx.stroke();
   });
+}
 
-  // =========================================================================
-  // WORLD-BY-WORLD SEAMLESS PARALLAX LAYERS, PLATFORMS, TREES & RUINS
-  // =========================================================================
-  for (const w of WORLDS) {
-    const p = w.palette;
+export function generateWorldThemeAssets(scene: Phaser.Scene, worldId: number): void {
+  const w = WORLD_MAP[worldId];
+  if (!w || scene.textures.exists(`terrain_w${w.id}`)) return;
+  const p = w.palette;
 
-    // 1. Seamless Drifting Clouds Texture (1024x280)
-    makeCanvasTexture(scene, `bg_clouds_w${w.id}`, 1024, 280, (ctx) => {
+  // 0. Lightweight Sky Gradient Texture (4x256 scaled cleanly to exact camera size)
+  makeCanvasTexture(scene, `fx_sky_w${w.id}`, 4, 256, (ctx) => {
+    const sg = ctx.createLinearGradient(0, 0, 0, 256);
+    sg.addColorStop(0, p.skyTop);
+    sg.addColorStop(1, p.skyBottom);
+    ctx.fillStyle = sg;
+    ctx.fillRect(0, 0, 4, 256);
+  });
+
+  // 1. Seamless Drifting Clouds Texture (1024x280)
+  makeCanvasTexture(scene, `bg_clouds_w${w.id}`, 1024, 280, (ctx) => {
       const clouds = [
         { x: 140, y: 110, r: 44 },
         { x: 430, y: 78, r: 52 },
@@ -986,5 +1085,44 @@ export function generateWorldAssets(scene: Phaser.Scene): void {
       ctx.lineTo(34, 120);
       ctx.stroke();
     });
+
+    // 9. Cached Grass Tuft & Seamless Waterfall Stream (zero per-frame Graphics.clear())
+    makeCanvasTexture(scene, `fx_grass_w${w.id}`, 22, 20, (ctx) => {
+      ctx.strokeStyle = p.groundTop;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(6, 19);
+      ctx.quadraticCurveTo(4, 10, 2, 5);
+      ctx.moveTo(11, 19);
+      ctx.quadraticCurveTo(11, 9, 12, 2);
+      ctx.moveTo(16, 19);
+      ctx.quadraticCurveTo(18, 11, 20, 6);
+      ctx.stroke();
+    });
+
+    makeCanvasTexture(scene, `fx_waterfall_w${w.id}`, 68, 80, (ctx) => {
+      ctx.fillStyle = p.waterColor;
+      ctx.globalAlpha = 0.62;
+      ctx.fillRect(0, 0, 68, 80);
+      ctx.globalAlpha = 0.42;
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(20, 0, 28, 80);
+      ctx.globalAlpha = 0.78;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.roundRect(12, 8, 10, 22, 4);
+      ctx.roundRect(42, 24, 9, 20, 4);
+      ctx.roundRect(12, 48, 10, 22, 4);
+      ctx.roundRect(42, 64, 9, 14, 4);
+      ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+}
+
+export function generateWorldAssets(scene: Phaser.Scene): void {
+  generateCommonWorldAssets(scene);
+  for (const w of WORLDS) {
+    generateWorldThemeAssets(scene, w.id);
   }
 }

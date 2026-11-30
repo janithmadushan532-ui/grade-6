@@ -4,6 +4,7 @@ import { BossDefinition, BossId } from '../types';
 import { AudioManager } from './AudioManager';
 import { CameraSystem } from './CameraSystem';
 import { ParticlePool } from './ParticlePool';
+import { PerformanceMonitor } from './PerformanceMonitor';
 import { PlayerController } from './PlayerController';
 import { PowerUpManager } from './PowerUpManager';
 
@@ -32,10 +33,12 @@ export class BossController {
   private arenaMinX: number;
   private arenaMaxX: number;
   private hurtTimer = 0;
+  private hurtVisualTimer = 0;
   private actionTimer = 1.6;
   private state: 'idle' | 'windup' | 'charge' | 'leap' = 'idle';
   private stateTimer = 0;
   private dir = -1;
+  private groundShadow: Phaser.GameObjects.Image | null = null;
   private onBanner: (text: string) => void;
   private onBossDefeated: (bossId: BossId, dropX: number, dropY: number) => void;
 
@@ -71,6 +74,14 @@ export class BossController {
     const key = `boss_${bossId}`;
     this.sprite = scene.physics.add.sprite(spawnX, spawnY, key, 0);
     this.sprite.setDepth(17);
+    if (scene.textures.exists('fx_ground_shadow')) {
+      this.groundShadow = scene.add
+        .image(spawnX, spawnY + 66, 'fx_ground_shadow')
+        .setDepth(13)
+        .setScale(1.85, 1.15)
+        .setAlpha(0.58)
+        .setVisible(false);
+    }
     const body = this.sprite.body as Phaser.Physics.Arcade.Body;
     body.setSize(96, 132);
     body.setOffset(42, 40);
@@ -125,7 +136,7 @@ export class BossController {
       body.stop();
       body.enable = false;
     }
-    const slot = this.orbPool.find((o) => o.sprite === orb);
+    const slot = orb.getData('slot') as PooledOrb | undefined;
     if (slot) slot.life = 0;
   }
 
@@ -162,6 +173,11 @@ export class BossController {
     if (this.hp <= 0) {
       this.defeated = true;
       this.active = false;
+      this.hurtVisualTimer = 0;
+      if (this.groundShadow) {
+        this.groundShadow.destroy();
+        this.groundShadow = null;
+      }
       this.projectiles.clear(true, true);
       AudioManager.playVictory();
       this.camera.triggerShake(0.8);
@@ -183,12 +199,7 @@ export class BossController {
         },
       });
     } else {
-      this.scene.time.delayedCall(280, () => {
-        if (!this.defeated && this.sprite.active) {
-          this.sprite.clearTint();
-          this.sprite.play(this.phase === 3 ? `${key}_rage` : `${key}_idle`);
-        }
-      });
+      this.hurtVisualTimer = 0.26;
     }
   }
 
@@ -204,6 +215,7 @@ export class BossController {
     } else {
       orb = this.projectiles.create(ox, oy, 'particle_soft') as Phaser.Physics.Arcade.Image;
       slot = { sprite: orb, life: 3.2 };
+      orb.setData('slot', slot);
       this.orbPool.push(slot);
     }
     orb.setTint(this.accentColorNum).setScale(scale).setDepth(18);
@@ -227,6 +239,29 @@ export class BossController {
     if (this.hurtTimer > 0) this.hurtTimer -= dt;
     const body = this.sprite.body as Phaser.Physics.Arcade.Body;
     const key = `boss_${this.def.id}`;
+
+    if (this.hurtVisualTimer > 0) {
+      this.hurtVisualTimer -= dt;
+      if (this.hurtVisualTimer <= 0) {
+        this.sprite.clearTint();
+        this.sprite.play(this.phase === 3 ? `${key}_rage` : `${key}_idle`);
+      }
+    }
+
+    if (this.groundShadow) {
+      if (PerformanceMonitor.shouldShowContactShadows()) {
+        const groundY = 720;
+        const heightAbove = Math.max(0, groundY - body.bottom);
+        const factor = 1 - Math.min(1, heightAbove / 260);
+        this.groundShadow
+          .setVisible(true)
+          .setPosition(this.sprite.x, Math.min(groundY, body.bottom) - 2)
+          .setScale(1.85 * (0.68 + 0.32 * factor), 1.15 * (0.68 + 0.32 * factor))
+          .setAlpha(0.18 + 0.42 * factor);
+      } else if (this.groundShadow.visible) {
+        this.groundShadow.setVisible(false);
+      }
+    }
 
     // Clamp inside arena
     if (this.sprite.x < this.arenaMinX) {
@@ -322,5 +357,13 @@ export class BossController {
         this.sprite.play(this.phase === 3 ? `${key}_rage` : `${key}_idle`);
       }
     }
+  }
+
+  public destroy(): void {
+    if (this.groundShadow && this.groundShadow.scene) {
+      this.groundShadow.destroy();
+      this.groundShadow = null;
+    }
+    this.orbPool = [];
   }
 }

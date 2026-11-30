@@ -6,11 +6,15 @@ import {
   processIllustratedAssets,
   queueIllustratedAssets,
 } from '../graphics/IllustratedAssetPipeline';
-import { generateWorldAssets } from '../graphics/WorldAssetGenerator';
+import {
+  generateCommonWorldAssets,
+  generateWorldThemeAssets,
+} from '../graphics/WorldAssetGenerator';
 import { GameBridge } from '../systems/InputBridge';
 
 export class PreloaderScene extends Phaser.Scene {
   private failedFiles: string[] = [];
+  private disposed = false;
 
   constructor() {
     super('PreloaderScene');
@@ -18,6 +22,7 @@ export class PreloaderScene extends Phaser.Scene {
 
   public preload(): void {
     this.failedFiles = [];
+    this.disposed = false;
     queueIllustratedAssets(this);
 
     this.load.on('progress', (val: number) => {
@@ -26,6 +31,20 @@ export class PreloaderScene extends Phaser.Scene {
 
     this.load.on('loaderror', (file: Phaser.Loader.File) => {
       this.failedFiles.push(`${file.key} (${file.src})`);
+    });
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.disposed = true;
+    });
+  }
+
+  private yieldFrame(): Promise<void> {
+    return new Promise((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => resolve());
+      } else {
+        setTimeout(resolve, 0);
+      }
     });
   }
 
@@ -36,8 +55,14 @@ export class PreloaderScene extends Phaser.Scene {
       );
       return;
     }
+    void this.runPipelineAsync();
+  }
 
-    GameBridge.emitAssetProgress(0.55);
+  private async runPipelineAsync(): Promise<void> {
+    GameBridge.emitAssetProgress(0.52);
+    await this.yieldFrame();
+    if (this.disposed) return;
+
     const missing = processIllustratedAssets(this);
     if (missing.length > 0) {
       GameBridge.emitAssetError(
@@ -46,14 +71,27 @@ export class PreloaderScene extends Phaser.Scene {
       return;
     }
 
-    GameBridge.emitAssetProgress(0.68);
-    generateWorldAssets(this);
-    GameBridge.emitAssetProgress(0.78);
+    GameBridge.emitAssetProgress(0.66);
+    await this.yieldFrame();
+    if (this.disposed) return;
+    generateCommonWorldAssets(this);
+    generateWorldThemeAssets(this, 1);
+
+    GameBridge.emitAssetProgress(0.76);
+    await this.yieldFrame();
+    if (this.disposed) return;
     generateAllHeroTextures(this);
+
     GameBridge.emitAssetProgress(0.88);
+    await this.yieldFrame();
+    if (this.disposed) return;
     generateAllEnemyTextures(this);
+
     GameBridge.emitAssetProgress(0.95);
+    await this.yieldFrame();
+    if (this.disposed) return;
     generateAllBossTextures(this);
+
     GameBridge.emitAssetProgress(1.0);
     this.scene.start('MenuBackgroundScene');
   }

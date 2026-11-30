@@ -11,9 +11,23 @@ class AudioManagerImpl {
   private musicTimer: number | null = null;
   private stepIdx = 0;
   private unlocked = false;
+  private lastToneAtMs = 0;
+  private burstTonesInWindow = 0;
 
   constructor() {
     SaveManager.subscribe(() => this.applyVolumes());
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!this.ctx) return;
+        if (document.hidden) {
+          if (this.ctx.state === 'running') {
+            this.ctx.suspend().catch(() => {});
+          }
+        } else if (this.unlocked && this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+      });
+    }
   }
 
   private ensureContext(): AudioContext | null {
@@ -84,6 +98,7 @@ class AudioManagerImpl {
     const bassPattern = [0, 0, 2, 2, 3, 3, 1, 1];
 
     this.musicTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (!this.unlocked || !this.ctx || !this.musicGain) return;
       if (this.ctx.state === 'suspended') return;
       const settings = SaveManager.getReadOnlyData().settings;
@@ -141,8 +156,19 @@ class AudioManagerImpl {
     volume = 0.25,
     delay = 0
   ): void {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (delay === 0) {
+      if (nowPerf - this.lastToneAtMs < 35) {
+        this.burstTonesInWindow++;
+        if (this.burstTonesInWindow > 4) return;
+      } else {
+        this.lastToneAtMs = nowPerf;
+        this.burstTonesInWindow = 1;
+      }
+    }
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain) return;
+    if (!ctx || !this.sfxGain || ctx.state === 'suspended') return;
     const s = SaveManager.getReadOnlyData().settings;
     if (s.muted || s.sfxVolume <= 0.01) return;
 

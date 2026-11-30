@@ -4,12 +4,14 @@ import { EnemyDefinition, EnemyId } from '../types';
 import { AudioManager } from './AudioManager';
 import { CameraSystem } from './CameraSystem';
 import { ParticlePool } from './ParticlePool';
+import { PerformanceMonitor } from './PerformanceMonitor';
 import { PlayerController } from './PlayerController';
 import { PowerUpManager } from './PowerUpManager';
 import { SaveManager } from './SaveManager';
 
 interface ActiveEnemy {
   sprite: Phaser.Physics.Arcade.Sprite;
+  shadow: Phaser.GameObjects.Image | null;
   def: EnemyDefinition;
   texKey: string;
   eyeColorNum: number;
@@ -26,6 +28,8 @@ interface ActiveEnemy {
   dir: number;
   aiTimer: number;
   hurtTimer: number;
+  hurtVisualTimer: number;
+  attackAnimTimer: number;
   alive: boolean;
   dropped: boolean;
   awake: boolean;
@@ -87,7 +91,7 @@ export class EnemyController {
     // Player contact with enemy (stomp vs hurt vs invincibility)
     scene.physics.add.overlap(player.sprite, this.enemiesGroup, (_p, eObj) => {
       const eSprite = eObj as Phaser.Physics.Arcade.Sprite;
-      const entry = this.list.find((x) => x.sprite === eSprite);
+      const entry = eSprite.getData('entry') as ActiveEnemy | undefined;
       if (!entry || !entry.alive) return;
 
       SaveManager.recordEnemyDiscovery(entry.def.id);
@@ -112,7 +116,7 @@ export class EnemyController {
     // Player weapon / dash hitbox vs enemy
     scene.physics.add.overlap(player.attackHitbox, this.enemiesGroup, (_z, eObj) => {
       const eSprite = eObj as Phaser.Physics.Arcade.Sprite;
-      const entry = this.list.find((x) => x.sprite === eSprite);
+      const entry = eSprite.getData('entry') as ActiveEnemy | undefined;
       if (!entry || !entry.alive || entry.hurtTimer > 0) return;
       let dmg = player.hero.specialType === 'super_strength' ? 3 : 2;
       if (entry.def.ai === 'shield_guard' && !player.isDashing) {
@@ -143,7 +147,7 @@ export class EnemyController {
       body.stop();
       body.enable = false;
     }
-    const slot = this.projectilePool.find((x) => x.sprite === proj);
+    const slot = proj.getData('slot') as PooledProjectile | undefined;
     if (slot) slot.life = 0;
   }
 
@@ -180,9 +184,19 @@ export class EnemyController {
     const speedMult = 1 + (difficultyTier - 1) * 0.12;
     const hpBar = this.scene.add.graphics().setDepth(19).setVisible(false);
     const eyeColorNum = Phaser.Display.Color.HexStringToColor(def.eyeColor).color;
+    const isAerial = def.ai === 'fly_swoop' || def.ai === 'ceiling_drop';
+    const shadow =
+      !isAerial && this.scene.textures.exists('fx_ground_shadow')
+        ? this.scene.add
+            .image(x, spawnY + def.size.h * 0.5, 'fx_ground_shadow')
+            .setDepth(13)
+            .setScale(Math.max(0.55, Math.min(1.25, def.size.w / 52)), 0.72)
+            .setAlpha(0.5)
+        : null;
 
-    this.list.push({
+    const entry: ActiveEnemy = {
       sprite,
+      shadow,
       def,
       texKey: key,
       eyeColorNum,
@@ -199,10 +213,14 @@ export class EnemyController {
       dir: 1,
       aiTimer: Math.random() * 2,
       hurtTimer: 0,
+      hurtVisualTimer: 0,
+      attackAnimTimer: 0,
       alive: true,
       dropped: false,
       awake: true,
-    });
+    };
+    sprite.setData('entry', entry);
+    this.list.push(entry);
   }
 
   private redrawHpBar(e: ActiveEnemy): void {
@@ -250,6 +268,10 @@ export class EnemyController {
     if (entry.hp <= 0) {
       entry.alive = false;
       entry.hpBar.destroy();
+      if (entry.shadow) {
+        entry.shadow.destroy();
+        entry.shadow = null;
+      }
       this.defeatedCount++;
       AudioManager.playEnemyDefeat();
       this.camera.triggerHitstop(32);
@@ -266,13 +288,8 @@ export class EnemyController {
       });
     } else {
       this.redrawHpBar(entry);
+      entry.hurtVisualTimer = 0.2;
       AudioManager.playEnemyHit();
-      this.scene.time.delayedCall(200, () => {
-        if (entry.alive && entry.sprite.active) {
-          entry.sprite.clearTint();
-          entry.sprite.play(`${key}_move`);
-        }
-      });
     }
   }
 
@@ -286,6 +303,7 @@ export class EnemyController {
     } else {
       p = this.projectilesGroup.create(x, y, 'particle_soft') as Phaser.Physics.Arcade.Image;
       slot = { sprite: p, life: 2.6 };
+      p.setData('slot', slot);
       this.projectilePool.push(slot);
     }
     p.setTint(colorNum).setScale(0.95).setDepth(16);
@@ -312,6 +330,8 @@ export class EnemyController {
     const activeLeft = worldView.x - 380;
     const activeRight = worldView.x + worldView.width + 380;
 
+    const showShadows = PerformanceMonitor.shouldShowContactShadows();
+
     for (let i = 0; i < this.list.length; i++) {
       const e = this.list[i];
       if (!e.alive || !e.sprite.active) continue;
@@ -326,6 +346,7 @@ export class EnemyController {
           body.enable = false;
           e.sprite.setVisible(false);
           e.hpBar.setVisible(false);
+          if (e.shadow) e.shadow.setVisible(false);
         }
         continue;
       }
@@ -335,6 +356,32 @@ export class EnemyController {
         body.enable = true;
         e.sprite.setVisible(true);
         if (e.hp < e.maxHp) e.hpBar.setVisible(true);
+      }
+
+      if (e.shadow) {
+        if (showShadows && body.blocked.down) {
+          if (!e.shadow.visible) e.shadow.setVisible(true);
+          const sy = body.bottom - 1;
+          if (e.shadow.x !== e.sprite.x || e.shadow.y !== sy) {
+            e.shadow.setPosition(e.sprite.x, sy);
+          }
+        } else if (e.shadow.visible) {
+          e.shadow.setVisible(false);
+        }
+      }
+
+      if (e.hurtVisualTimer > 0) {
+        e.hurtVisualTimer -= dt;
+        if (e.hurtVisualTimer <= 0) {
+          e.sprite.clearTint();
+          e.sprite.play(`${e.texKey}_move`, true);
+        }
+      }
+      if (e.attackAnimTimer > 0) {
+        e.attackAnimTimer -= dt;
+        if (e.attackAnimTimer <= 0 && e.hurtVisualTimer <= 0) {
+          e.sprite.play(`${e.texKey}_move`, true);
+        }
       }
 
       if (e.hp < e.maxHp) {
@@ -377,6 +424,7 @@ export class EnemyController {
           const fireCd = e.difficultyTier >= 3 ? 1.7 : 1.95;
           if (distSq < 211600 && e.aiTimer >= fireCd) {
             e.aiTimer = 0;
+            e.attackAnimTimer = 0.26;
             e.sprite.play(`${key}_attack`);
             const angle = Math.atan2(distY, distX);
             if (e.difficultyTier >= 2) {
@@ -388,9 +436,6 @@ export class EnemyController {
             } else {
               this.fireSpore(e.sprite.x + e.dir * 18, e.sprite.y - 6, Math.cos(angle) * 265, Math.sin(angle) * 265, e.eyeColorNum);
             }
-            this.scene.time.delayedCall(260, () => {
-              if (e.alive && e.sprite.active) e.sprite.play(`${key}_move`);
-            });
           }
           break;
         }
@@ -482,5 +527,15 @@ export class EnemyController {
 
       e.sprite.setFlipX(e.dir < 0);
     }
+  }
+
+  public destroy(): void {
+    for (let i = 0; i < this.list.length; i++) {
+      const e = this.list[i];
+      if (e.hpBar && e.hpBar.scene) e.hpBar.destroy();
+      if (e.shadow && e.shadow.scene) e.shadow.destroy();
+    }
+    this.list = [];
+    this.projectilePool = [];
   }
 }

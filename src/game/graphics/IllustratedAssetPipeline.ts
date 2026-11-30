@@ -138,14 +138,30 @@ function removeWhiteBackground(
       const idx = compQueue[ch++];
       const x = idx % w;
       const y = (idx - x) / w;
-      const neighbors = [
-        x > 0 ? idx - 1 : -1,
-        x + 1 < w ? idx + 1 : -1,
-        y > 0 ? idx - w : -1,
-        y + 1 < h ? idx + w : -1,
-      ];
-      for (const n of neighbors) {
-        if (n >= 0 && !pocketVisited[n] && data[n * 4 + 3] > 0 && isBg(n, 232, 24)) {
+      if (x > 0) {
+        const n = idx - 1;
+        if (!pocketVisited[n] && data[n * 4 + 3] > 0 && isBg(n, 232, 24)) {
+          pocketVisited[n] = 1;
+          compQueue[ct++] = n;
+        }
+      }
+      if (x + 1 < w) {
+        const n = idx + 1;
+        if (!pocketVisited[n] && data[n * 4 + 3] > 0 && isBg(n, 232, 24)) {
+          pocketVisited[n] = 1;
+          compQueue[ct++] = n;
+        }
+      }
+      if (y > 0) {
+        const n = idx - w;
+        if (!pocketVisited[n] && data[n * 4 + 3] > 0 && isBg(n, 232, 24)) {
+          pocketVisited[n] = 1;
+          compQueue[ct++] = n;
+        }
+      }
+      if (y + 1 < h) {
+        const n = idx + w;
+        if (!pocketVisited[n] && data[n * 4 + 3] > 0 && isBg(n, 232, 24)) {
           pocketVisited[n] = 1;
           compQueue[ct++] = n;
         }
@@ -227,7 +243,7 @@ function extractRegionCanvas(
   const temp = document.createElement('canvas');
   temp.width = sw;
   temp.height = sh;
-  const tctx = temp.getContext('2d')!;
+  const tctx = temp.getContext('2d', { willReadFrequently: true })!;
   tctx.drawImage(sourceImg, sx, sy, sw, sh, 0, 0, sw, sh);
 
   const imgData = tctx.getImageData(0, 0, sw, sh);
@@ -288,11 +304,11 @@ export function processIllustratedAssets(scene: Phaser.Scene): string[] {
   }
   if (missing.length > 0) return missing;
 
-  // 1. Seamless Mirror-Looped Jungle Panorama
+  // 1. Seamless Mirror-Looped Jungle Panorama (capped <= 2048px wide for mobile WebGL efficiency)
   if (!scene.textures.exists('hd_w1_panorama')) {
     const img = scene.textures.get('raw_w1_panorama').getSourceImage() as HTMLImageElement;
-    const targetH = 760;
-    const targetW = Math.round((img.width / img.height) * targetH);
+    const targetH = 680;
+    const targetW = Math.min(1024, Math.round((img.width / img.height) * targetH));
     const canvas = document.createElement('canvas');
     canvas.width = targetW * 2;
     canvas.height = targetH;

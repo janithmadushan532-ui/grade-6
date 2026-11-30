@@ -15,18 +15,21 @@ function getPowerUpColorNum(type: PowerUpType, hex: string): number {
 }
 
 export class PowerUpManager {
-  private scene: Phaser.Scene;
   public activePower: PowerUpType | null = null;
   public remainingSec = 0;
   public totalDurationSec = 0;
   public shieldHits = 0;
-  private auraGfx: Phaser.GameObjects.Graphics;
+  private auraSprite: Phaser.GameObjects.Image | null = null;
   private pulseTime = 0;
-  private auraDrawn = false;
+  private lastTint = -1;
 
   constructor(scene: Phaser.Scene) {
-    this.scene = scene;
-    this.auraGfx = scene.add.graphics().setDepth(18);
+    if (scene.textures.exists('fx_power_aura')) {
+      this.auraSprite = scene.add
+        .image(0, 0, 'fx_power_aura')
+        .setDepth(18)
+        .setVisible(false);
+    }
   }
 
   public activate(type: PowerUpType, silent = false): void {
@@ -70,28 +73,34 @@ export class PowerUpManager {
       }
     }
 
+    if (!this.auraSprite) return;
+
     if (this.activePower) {
-      this.auraGfx.clear();
       const def = POWERUP_MAP[this.activePower];
       const colorNum = getPowerUpColorNum(this.activePower, def.color);
-      const r = 34 + Math.sin(this.pulseTime * 7) * 4;
-      this.auraGfx.lineStyle(3, colorNum, 0.72);
-      this.auraGfx.strokeCircle(playerX, playerY, r);
-      this.auraGfx.fillStyle(colorNum, 0.14);
-      this.auraGfx.fillCircle(playerX, playerY, r);
-      this.auraDrawn = true;
+      const pulse = 0.96 + Math.sin(this.pulseTime * 7) * 0.1;
+      if (this.lastTint !== colorNum) {
+        this.lastTint = colorNum;
+        this.auraSprite.setTint(colorNum);
+      }
+      if (!this.auraSprite.visible) this.auraSprite.setVisible(true);
+      this.auraSprite.setPosition(playerX, playerY).setScale(pulse);
     } else if (this.shieldHits > 0) {
-      this.auraGfx.clear();
-      this.auraGfx.lineStyle(3, 0xa855f7, 0.8);
-      this.auraGfx.strokeCircle(playerX, playerY, 36);
-      this.auraDrawn = true;
-    } else if (this.auraDrawn) {
-      this.auraGfx.clear();
-      this.auraDrawn = false;
+      if (this.lastTint !== 0xa855f7) {
+        this.lastTint = 0xa855f7;
+        this.auraSprite.setTint(0xa855f7);
+      }
+      if (!this.auraSprite.visible) this.auraSprite.setVisible(true);
+      this.auraSprite.setPosition(playerX, playerY).setScale(1.0);
+    } else if (this.auraSprite.visible) {
+      this.auraSprite.setVisible(false);
     }
   }
 
   public destroy(): void {
-    this.auraGfx.destroy();
+    if (this.auraSprite && this.auraSprite.scene) {
+      this.auraSprite.destroy();
+      this.auraSprite = null;
+    }
   }
 }

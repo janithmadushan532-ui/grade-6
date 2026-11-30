@@ -3,6 +3,10 @@ class DisplayManagerImpl {
   private listeners = new Set<() => void>();
   private initialized = false;
   private onViewportResizeCallbacks = new Set<() => void>();
+  private lastW = 0;
+  private lastH = 0;
+  private lastStateSig = '';
+  private pendingResizeRaf: number | null = null;
 
   public init(): void {
     if (this.initialized || typeof window === 'undefined') return;
@@ -10,26 +14,42 @@ class DisplayManagerImpl {
 
     this.syncViewportMetrics();
     this.updateFullscreenFlag();
+    this.lastStateSig = `${this.fullscreenActive}|${this.isMobilePortrait()}|${this.isTouchDevice()}`;
+
+    const emitIfStateChanged = () => {
+      this.updateFullscreenFlag();
+      const sig = `${this.fullscreenActive}|${this.isMobilePortrait()}|${this.isTouchDevice()}`;
+      if (sig !== this.lastStateSig) {
+        this.lastStateSig = sig;
+        this.notify();
+      }
+    };
 
     const handleViewportChange = () => {
-      this.syncViewportMetrics();
-      this.onViewportResizeCallbacks.forEach((cb) => cb());
-      this.notify();
+      const changed = this.syncViewportMetrics();
+      emitIfStateChanged();
+      if (!changed) return;
+      if (this.pendingResizeRaf === null && typeof requestAnimationFrame !== 'undefined') {
+        this.pendingResizeRaf = requestAnimationFrame(() => {
+          this.pendingResizeRaf = null;
+          this.onViewportResizeCallbacks.forEach((cb) => cb());
+        });
+      }
     };
 
     const handleFullscreenChange = () => {
       this.updateFullscreenFlag();
       this.syncViewportMetrics();
       this.onViewportResizeCallbacks.forEach((cb) => cb());
+      this.lastStateSig = `${this.fullscreenActive}|${this.isMobilePortrait()}|${this.isTouchDevice()}`;
       this.notify();
     };
 
     window.addEventListener('resize', handleViewportChange, { passive: true });
     window.addEventListener('orientationchange', () => {
-      // Android browsers settle innerHeight/visualViewport a tick after orientationchange
       handleViewportChange();
-      window.setTimeout(handleViewportChange, 120);
-      window.setTimeout(handleViewportChange, 320);
+      window.setTimeout(handleViewportChange, 140);
+      window.setTimeout(handleViewportChange, 340);
     }, { passive: true });
 
     if (window.visualViewport) {
@@ -40,13 +60,19 @@ class DisplayManagerImpl {
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
   }
 
-  public syncViewportMetrics(): void {
-    if (typeof window === 'undefined') return;
-    const h = window.visualViewport?.height ?? window.innerHeight;
-    const w = window.visualViewport?.width ?? window.innerWidth;
+  public syncViewportMetrics(): boolean {
+    if (typeof window === 'undefined') return false;
+    const h = Math.round(window.visualViewport?.height ?? window.innerHeight);
+    const w = Math.round(window.visualViewport?.width ?? window.innerWidth);
+    if (Math.abs(w - this.lastW) < 2 && Math.abs(h - this.lastH) < 2) {
+      return false;
+    }
+    this.lastW = w;
+    this.lastH = h;
     const root = document.documentElement;
-    root.style.setProperty('--app-height', `${Math.round(h)}px`);
-    root.style.setProperty('--app-width', `${Math.round(w)}px`);
+    root.style.setProperty('--app-height', `${h}px`);
+    root.style.setProperty('--app-width', `${w}px`);
+    return true;
   }
 
   private updateFullscreenFlag(): void {

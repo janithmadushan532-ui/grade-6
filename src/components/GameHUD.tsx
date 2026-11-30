@@ -15,7 +15,38 @@ interface GameHUDProps {
   onPause: () => void;
 }
 
-export const GameHUD: React.FC<GameHUDProps> = ({
+const HeartIcon = React.memo(({ filled }: { filled: boolean }) => (
+  <svg
+    viewBox="0 0 24 24"
+    className={`w-5 h-5 ${filled ? 'scale-100' : 'opacity-40 scale-90'}`}
+  >
+    <path
+      d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
+      fill={filled ? '#ef4444' : '#1e293b'}
+      stroke="#1c0d08"
+      strokeWidth="1.8"
+    />
+    {filled && (
+      <ellipse cx="8.2" cy="7.8" rx="2.1" ry="1.2" transform="rotate(-25 8.2 7.8)" fill="#fecdd3" />
+    )}
+  </svg>
+));
+
+const GemIcon = React.memo(() => (
+  <svg viewBox="0 0 20 20" className="w-4 h-4 shrink-0">
+    <polygon points="10,2 18,8 14,18 6,18 2,8" fill="#34d399" stroke="#064e3b" strokeWidth="1.6" />
+    <polygon points="10,4 14,8 10,13 6,8" fill="#a7f3d0" />
+  </svg>
+));
+
+const CrystalIcon = React.memo(() => (
+  <svg viewBox="0 0 20 20" className="w-4 h-4 shrink-0">
+    <polygon points="10,1 16,7 13,18 7,18 4,7" fill="#38bdf8" stroke="#1e1b4b" strokeWidth="1.5" />
+    <polygon points="10,3 13,7 10,15" fill="#e0f2fe" />
+  </svg>
+));
+
+export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   hud,
   muted,
   isFullscreen,
@@ -56,43 +87,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           <div className="flex flex-col gap-1.5">
             {/* Ruby Hearts Row */}
             <div className="flex items-center gap-1" aria-label={`Health ${hud.hp} of ${hud.maxHp}`}>
-              {Array.from({ length: hud.maxHp }).map((_, idx) => {
-                const filled = idx < hud.hp;
-                return (
-                  <svg
-                    key={idx}
-                    viewBox="0 0 24 24"
-                    className={`w-5 h-5 drop-shadow ${filled ? 'scale-100' : 'opacity-40 scale-90'}`}
-                  >
-                    <path
-                      d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
-                      fill={filled ? '#ef4444' : '#1e293b'}
-                      stroke="#1c0d08"
-                      strokeWidth="1.8"
-                    />
-                    {filled && (
-                      <ellipse cx="8.2" cy="7.8" rx="2.1" ry="1.2" transform="rotate(-25 8.2 7.8)" fill="#fecdd3" />
-                    )}
-                  </svg>
-                );
-              })}
+              {Array.from({ length: hud.maxHp }, (_, idx) => (
+                <HeartIcon key={idx} filled={idx < hud.hp} />
+              ))}
             </div>
 
             {/* Faceted Gem & Prism Crystal Readouts */}
             <div className="flex items-center gap-3.5 text-xs font-bold tabular-nums">
               <span className="flex items-center gap-1.5 text-emerald-200 font-mono-num">
-                <svg viewBox="0 0 20 20" className="w-4 h-4 shrink-0">
-                  <polygon points="10,2 18,8 14,18 6,18 2,8" fill="#34d399" stroke="#064e3b" strokeWidth="1.6" />
-                  <polygon points="10,4 14,8 10,13 6,8" fill="#a7f3d0" />
-                </svg>
+                <GemIcon />
                 {hud.gemsThisRun}
               </span>
 
               <span className="flex items-center gap-1.5 text-sky-200 font-mono-num">
-                <svg viewBox="0 0 20 20" className="w-4 h-4 shrink-0">
-                  <polygon points="10,1 16,7 13,18 7,18 4,7" fill="#38bdf8" stroke="#1e1b4b" strokeWidth="1.5" />
-                  <polygon points="10,3 13,7 10,15" fill="#e0f2fe" />
-                </svg>
+                <CrystalIcon />
                 {hud.crystalsFound}/{hud.totalCrystals}
               </span>
             </div>
@@ -112,7 +120,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
             <div className="w-full h-3 bg-black/70 rounded-full overflow-hidden border border-rose-400/35 p-0.5">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-rose-600 via-red-500 to-amber-400 transition-all duration-150"
+                className="h-full rounded-full bg-gradient-to-r from-rose-600 via-red-500 to-amber-400 transition-[width] duration-150"
                 style={{ width: `${Math.max(0, (hud.bossHp / hud.bossMaxHp) * 100)}%` }}
               />
             </div>
@@ -149,7 +157,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
               <div className="w-full h-1.5 bg-black/60 rounded-full overflow-hidden">
                 <div
-                  className="h-full rounded-full transition-all duration-100"
+                  className="h-full rounded-full transition-[width] duration-100"
                   style={{ width: `${powerPct}%`, backgroundColor: activePower.color }}
                 />
               </div>
@@ -205,4 +213,4 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       <div />
     </div>
   );
-};
+});

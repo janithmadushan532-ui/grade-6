@@ -175,9 +175,18 @@ function sanitizeSave(raw: unknown): SaveData {
 class SaveManagerImpl {
   private data: SaveData;
   private listeners = new Set<(save: SaveData) => void>();
+  private dirtyPersistTimer: number | null = null;
+  private hasPendingDiscoveryPersist = false;
 
   constructor() {
     this.data = this.load();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && this.hasPendingDiscoveryPersist) {
+          this.flushPendingPersist();
+        }
+      });
+    }
   }
 
   private load(): SaveData {
@@ -191,12 +200,23 @@ class SaveManagerImpl {
   }
 
   private persist(): void {
+    this.hasPendingDiscoveryPersist = false;
+    if (this.dirtyPersistTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.dirtyPersistTimer);
+      this.dirtyPersistTimer = null;
+    }
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data));
     } catch {
       // Ignore storage quota errors safely
     }
     this.listeners.forEach((cb) => cb(this.getData()));
+  }
+
+  public flushPendingPersist(): void {
+    if (this.hasPendingDiscoveryPersist) {
+      this.persist();
+    }
   }
 
   public subscribe(cb: (save: SaveData) => void): () => void {
@@ -298,7 +318,15 @@ class SaveManagerImpl {
   public recordEnemyDiscovery(enemyId: EnemyId): void {
     if (!this.data.discoveredEnemies.includes(enemyId)) {
       this.data.discoveredEnemies.push(enemyId);
-      this.persist();
+      this.hasPendingDiscoveryPersist = true;
+      if (typeof window !== 'undefined' && this.dirtyPersistTimer === null) {
+        this.dirtyPersistTimer = window.setTimeout(() => {
+          this.dirtyPersistTimer = null;
+          if (this.hasPendingDiscoveryPersist) {
+            this.persist();
+          }
+        }, 2500);
+      }
     }
   }
 
@@ -312,6 +340,8 @@ class SaveManagerImpl {
   public recordLevelFailureGems(gemsEarned: number): void {
     if (gemsEarned > 0) {
       this.data.gems += Math.floor(gemsEarned * 0.5);
+      this.persist();
+    } else if (this.hasPendingDiscoveryPersist) {
       this.persist();
     }
   }

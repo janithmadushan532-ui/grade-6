@@ -5,6 +5,8 @@ import { AudioManager } from './AudioManager';
 import { CameraSystem } from './CameraSystem';
 import { GameBridge } from './InputBridge';
 import { ParticlePool } from './ParticlePool';
+import { PerformanceMonitor } from './PerformanceMonitor';
+import { PhysicsManager } from './PhysicsManager';
 import { PowerUpManager } from './PowerUpManager';
 import { SaveManager } from './SaveManager';
 
@@ -14,7 +16,7 @@ export interface RopeAnchor {
   length: number;
   angle: number;
   angVel: number;
-  gfx: Phaser.GameObjects.Graphics;
+  sprite: Phaser.GameObjects.Image;
 }
 
 export class PlayerController {
@@ -32,6 +34,8 @@ export class PlayerController {
   private camera: CameraSystem;
   private powerUps: PowerUpManager;
   private particles: ParticlePool;
+  private physicsMgr: PhysicsManager | null;
+  private groundShadow: Phaser.GameObjects.Image | null = null;
   private accentColorNum: number;
   private equippedAura: string | null = null;
   private unsubSave: (() => void) | null = null;
@@ -48,6 +52,7 @@ export class PlayerController {
 
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
+  private minJumpHoldTimer = 0;
   private airJumpsRemaining = 1;
   private wasOnGround = false;
   private landTimer = 0;
@@ -59,6 +64,7 @@ export class PlayerController {
   private standingOnIce = false;
   private inWindUpdraft = false;
   private sandstormPush = 0;
+  private runDustTimer = 0;
 
   private attachedRope: RopeAnchor | null = null;
   private ropeCooldown = 0;
@@ -82,13 +88,15 @@ export class PlayerController {
     powerUps: PowerUpManager,
     particles: ParticlePool,
     onDead: () => void,
-    onGroundSmashImpact?: (x: number, y: number, radius: number) => void
+    onGroundSmashImpact?: (x: number, y: number, radius: number) => void,
+    physicsMgr?: PhysicsManager
   ) {
     this.scene = scene;
     this.hero = HERO_MAP[heroId];
     this.camera = camera;
     this.powerUps = powerUps;
     this.particles = particles;
+    this.physicsMgr = physicsMgr ?? null;
     this.accentColorNum = Phaser.Display.Color.HexStringToColor(this.hero.accentColor).color;
     this.onDead = onDead;
     this.onGroundSmashImpact = onGroundSmashImpact;
@@ -109,6 +117,12 @@ export class PlayerController {
     this.texPrefix = this.isHdSprite ? hdKey : `hero_${heroId}`;
     this.sprite = scene.physics.add.sprite(spawnX, spawnY, this.texPrefix, 0);
     this.sprite.setDepth(20);
+    if (scene.textures.exists('fx_ground_shadow')) {
+      this.groundShadow = scene.add
+        .image(spawnX, spawnY + 60, 'fx_ground_shadow')
+        .setDepth(13)
+        .setAlpha(0.7);
+    }
     const body = this.sprite.body as Phaser.Physics.Arcade.Body;
     if (this.isHdSprite) {
       // 144x144 illustrated frame has boots bottom-aligned at y = 138
@@ -118,7 +132,7 @@ export class PlayerController {
       body.setSize(38, 76);
       body.setOffset(45, 36);
     }
-    body.setMaxVelocity(580, 900);
+    body.setMaxVelocity(600, 920);
     body.setCollideWorldBounds(true);
 
     this.attackHitbox = scene.add.zone(spawnX, spawnY, 68, 60);
@@ -184,9 +198,9 @@ export class PlayerController {
   }
 
   public tryAttachRope(rope: RopeAnchor): void {
-    if (this.attachedRope || this.ropeCooldown > 0) return;
+    if (this.attachedRope || this.ropeCooldown > 0 || this.minJumpHoldTimer > 0) return;
     const body = this.sprite.body as Phaser.Physics.Arcade.Body;
-    if (body.blocked.down) return;
+    if (body.blocked.down || body.velocity.y < -85) return;
     this.attachedRope = rope;
     rope.angVel = (body.velocity.x / rope.length) * 1.1;
     body.setAllowGravity(false);
@@ -251,11 +265,9 @@ export class PlayerController {
 
     const body = this.sprite.body as Phaser.Physics.Arcade.Body;
     body.setAllowGravity(true);
-    body.setVelocity(0, 0);
     // Position sprite cleanly above checkpoint surface so boots rest on solid ground without clipping
     const safeOffset = this.isHdSprite ? 72 : 56;
-    this.sprite.setPosition(this.checkpointX, this.checkpointGroundY - safeOffset);
-    body.updateFromGameObject();
+    body.reset(this.checkpointX, this.checkpointGroundY - safeOffset);
     this.invulnTimer = 1.65;
     this.spawnBurst(0x34d399, 10);
   }
@@ -296,6 +308,7 @@ export class PlayerController {
     if (this.ropeCooldown > 0) this.ropeCooldown -= dt;
     if (this.specialCooldown > 0) this.specialCooldown = Math.max(0, this.specialCooldown - dt);
     if (this.landTimer > 0) this.landTimer -= dt;
+    if (this.minJumpHoldTimer > 0) this.minJumpHoldTimer = Math.max(0, this.minJumpHoldTimer - dt);
 
     // Input aggregation (Keyboard + Virtual Joystick & Touch Buttons)
     const kbLeft = this.cursors.left.isDown || this.keyA.isDown;
@@ -358,19 +371,11 @@ export class PlayerController {
       return;
     }
 
-    const onGround = body.blocked.down;
+    const onGround = body.blocked.down || (body.touching.down && body.velocity.y >= -10);
     if (onGround) {
       if (!this.wasOnGround) {
         AudioManager.playLand();
-        this.landTimer = 0.09;
-        this.sprite.setScale(1.06, 0.94);
-        this.scene.tweens.add({
-          targets: this.sprite,
-          scaleX: 1,
-          scaleY: 1,
-          duration: 110,
-          ease: 'Back.easeOut',
-        });
+        this.landTimer = 0.075;
         const dustY = this.sprite.y + (this.isHdSprite ? 58 : 42);
         this.particles.emitOne(this.sprite.x - 10, dustY, -108, -34, 0xfde68a, 0.5, 0.16, 0.24, { alpha: 0.7, depth: 19 });
         this.particles.emitOne(this.sprite.x + 10, dustY, 108, -34, 0xfde68a, 0.5, 0.16, 0.24, { alpha: 0.7, depth: 19 });
@@ -380,7 +385,7 @@ export class PlayerController {
           this.triggerSmashShockwave();
         }
       }
-      this.coyoteTimer = 0.13;
+      this.coyoteTimer = 0.145;
       this.airJumpsRemaining = this.hero.specialType === 'double_jump' ? 2 : 1;
     } else {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
@@ -388,7 +393,7 @@ export class PlayerController {
     this.wasOnGround = onGround;
 
     if (jumpJust) {
-      this.jumpBufferTimer = 0.14;
+      this.jumpBufferTimer = 0.16;
     } else {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
     }
@@ -468,14 +473,14 @@ export class PlayerController {
       const maxSpeed = 335 * speedMult;
       const targetVx = inputX * maxSpeed;
 
-      const accel = this.standingOnIce ? 720 : onGround ? 2600 : 1950;
-      const decel = this.standingOnIce ? 240 : onGround ? 3200 : 1150;
+      const accel = this.standingOnIce ? 780 : onGround ? 3150 : 2350;
+      const decel = this.standingOnIce ? 240 : onGround ? 3650 : 1250;
 
       if (Math.abs(inputX) > 0.15) {
         this.facingRight = inputX > 0;
         // Snappy directional change without awkward skating
         const rate = Math.sign(targetVx) !== Math.sign(body.velocity.x) && body.velocity.x !== 0
-          ? accel * 1.65
+          ? accel * 1.85
           : accel;
         if (body.velocity.x < targetVx) {
           body.setVelocityX(Math.min(targetVx, body.velocity.x + rate * dt));
@@ -497,7 +502,7 @@ export class PlayerController {
 
     // Jump + Dedicated Double Jump + Wall Jump + Flight
     const jumpPower =
-      -630 *
+      -635 *
       this.hero.jumpMultiplier *
       (this.powerUps.has('super_jump') ? 1.32 : 1.0);
 
@@ -510,16 +515,16 @@ export class PlayerController {
       body.setVelocityY(jumpPower);
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
+      this.minJumpHoldTimer = 0.095;
       AudioManager.playJump(false);
       this.spawnBurst(0xffffff, 5);
-      this.sprite.setScale(0.93, 1.07);
-      this.scene.tweens.add({ targets: this.sprite, scaleX: 1, scaleY: 1, duration: 120 });
     };
 
     const executeAirJump = () => {
       this.airJumpsRemaining--;
-      body.setVelocityY(jumpPower * 0.94);
+      body.setVelocityY(jumpPower * 0.96);
       this.jumpBufferTimer = 0;
+      this.minJumpHoldTimer = 0.085;
       AudioManager.playJump(true);
       this.playAnim('doubleJump');
       this.spawnBurst(this.accentColorNum, 8);
@@ -536,9 +541,10 @@ export class PlayerController {
         executePrimaryJump();
       } else if (touchingWall) {
         const away = body.blocked.left ? 1 : -1;
-        body.setVelocity(away * 330, jumpPower * 0.94);
+        body.setVelocity(away * 340, jumpPower * 0.95);
         this.facingRight = away > 0;
         this.jumpBufferTimer = 0;
+        this.minJumpHoldTimer = 0.09;
         AudioManager.playJump(true);
         this.spawnBurst(0xe2e8f0, 6);
       } else if (this.airJumpsRemaining > 0) {
@@ -554,13 +560,35 @@ export class PlayerController {
       body.setVelocityY(Math.max(body.velocity.y - 2100 * dt, -460));
     }
 
-    // Frame-rate-independent variable jump height cut on release
-    if (!jumpHeld && body.velocity.y < -200 && !this.inWindUpdraft && !this.powerUps.has('temp_flight')) {
-      body.setVelocityY(body.velocity.y * Math.pow(0.015, dt));
+    // Frame-rate-independent variable jump height cut (respects minimum tap hold so quick taps never feel stunted)
+    if (
+      !jumpHeld &&
+      this.minJumpHoldTimer <= 0 &&
+      body.velocity.y < -190 &&
+      !this.inWindUpdraft &&
+      !this.powerUps.has('temp_flight')
+    ) {
+      body.setVelocityY(Math.max(-190, body.velocity.y * Math.pow(0.05, dt)));
     }
 
-    // Visual orientation & animation selection
+    // Responsive jump arc gravity shaping: slight apex control + crisp snappy fall
+    if (!onGround && !this.isDashing && !this.isGroundSmashing && !this.inWindUpdraft && !this.powerUps.has('temp_flight')) {
+      if (Math.abs(body.velocity.y) < 95 && jumpHeld) {
+        body.setGravityY(-300);
+      } else if (body.velocity.y > 75) {
+        body.setGravityY(360);
+      } else {
+        body.setGravityY(0);
+      }
+    } else {
+      body.setGravityY(0);
+    }
+
+    // Visual orientation, subtle sprint lean, & animation selection
     this.sprite.setFlipX(!this.facingRight);
+    const leanTarget =
+      onGround && Math.abs(body.velocity.x) > 200 ? (this.facingRight ? 0.045 : -0.045) : 0;
+    this.sprite.rotation += (leanTarget - this.sprite.rotation) * (1 - Math.exp(-16 * dt));
 
     if (this.invulnTimer > 1.0) {
       this.playAnim('hurt');
@@ -586,6 +614,28 @@ export class PlayerController {
       this.playAnim('idle');
     }
 
+    // Lightweight running dust puffs (High adaptive quality only)
+    if (onGround && Math.abs(body.velocity.x) > 235 && PerformanceMonitor.shouldEmitFootstepDust()) {
+      this.runDustTimer += dt;
+      if (this.runDustTimer >= 0.19) {
+        this.runDustTimer = 0;
+        const dustY = this.sprite.y + (this.isHdSprite ? 58 : 42);
+        this.particles.emitOne(
+          this.sprite.x - (this.facingRight ? 12 : -12),
+          dustY,
+          this.facingRight ? -48 : 48,
+          -22,
+          0xe7e5e4,
+          0.34,
+          0.08,
+          0.22,
+          { alpha: 0.45, depth: 18 }
+        );
+      }
+    } else {
+      this.runDustTimer = 0.12;
+    }
+
     // Aura Trail Cosmetic (pooled, zero-allocation)
     const aura = this.equippedAura;
     if (aura && (Math.abs(body.velocity.x) > 60 || !onGround)) {
@@ -601,6 +651,29 @@ export class PlayerController {
     this.standingOnIce = false;
     this.inWindUpdraft = false;
     this.sandstormPush = 0;
+  }
+
+  public syncPostPhysicsVisuals(): void {
+    if (!this.groundShadow) return;
+    if (!PerformanceMonitor.shouldShowContactShadows() || !this.physicsMgr || this.attachedRope) {
+      if (this.groundShadow.visible) this.groundShadow.setVisible(false);
+      return;
+    }
+    const body = this.sprite.body as Phaser.Physics.Arcade.Body;
+    const onGround = body.blocked.down || (body.touching.down && body.velocity.y >= -10);
+    const footY = body.bottom;
+    const groundY = onGround ? footY : this.physicsMgr.findGroundYBelow(this.sprite.x, footY, 240);
+    if (groundY !== null) {
+      const dist = Math.max(0, groundY - footY);
+      const factor = 1 - Math.min(1, dist / 240);
+      this.groundShadow
+        .setVisible(true)
+        .setPosition(this.sprite.x, groundY - 1)
+        .setScale(0.62 + 0.36 * factor, 0.68 + 0.32 * factor)
+        .setAlpha(0.14 + 0.56 * factor * factor);
+    } else if (this.groundShadow.visible) {
+      this.groundShadow.setVisible(false);
+    }
   }
 
   private triggerSmashShockwave(radius = 145): void {
@@ -625,5 +698,9 @@ export class PlayerController {
     window.removeEventListener('blur', this.handleWindowBlur);
     this.unsubSave?.();
     this.unsubSave = null;
+    if (this.groundShadow && this.groundShadow.scene) {
+      this.groundShadow.destroy();
+      this.groundShadow = null;
+    }
   }
 }
